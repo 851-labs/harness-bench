@@ -216,3 +216,135 @@ exec /bin/sleep 10
     assert!(lines(&dir.join("samples.jsonl")).is_empty());
     assert_eq!(fs::read_dir(homes).unwrap().count(), 0);
 }
+
+#[test]
+fn dry_run_is_side_effect_free() {
+    let tmp = Scratch::new().unwrap();
+    let result = bench()
+        .env_clear()
+        .current_dir(tmp.path())
+        .args([
+            "run",
+            "--suite",
+            "idle",
+            "--sweep",
+            "--dry-run",
+            "--codex",
+            "unavailable",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let resolved: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(resolved["trials"], 300);
+    assert_eq!(resolved["scheduled_idle_ms"], 23_700_000);
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+fn live(dir: &Path, args: &[&str]) -> Value {
+    let result = bench()
+        .arg("run")
+        .args(args)
+        .arg("--out")
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report = bench().arg("report").arg(dir).env_clear().output().unwrap();
+    assert!(report.status.success());
+    assert_eq!(result.stdout, report.stdout);
+    json(&dir.join("summary.json"))
+}
+
+#[test]
+#[ignore = "requires Codex CLI on PATH"]
+fn idle_policies_preserve_history_and_obey_capacity_and_threshold() {
+    let tmp = Scratch::new().unwrap();
+    let dir = tmp.path().join("idle");
+    let summary = live(
+        &dir,
+        &[
+            "--suite",
+            "idle",
+            "--sessions",
+            "3",
+            "--turns",
+            "2",
+            "--idle-ms",
+            "0,100",
+            "--idle-after-ms",
+            "35",
+            "--sample-ms",
+            "25",
+            "--history",
+            "medium",
+            "--pool-size",
+            "2",
+            "--lru-size",
+            "2",
+        ],
+    );
+    let points = lines(&dir.join("idle.jsonl"));
+    let samples = lines(&dir.join("samples.jsonl"));
+    let trials = lines(&dir.join("trials.jsonl"));
+    assert_eq!(trials.len(), 10);
+    assert_eq!(samples.len(), 60);
+    assert_eq!(summary["strategies"].as_array().unwrap().len(), 10);
+    for trial in trials {
+        let matches =
+            |s: &&Value| s["strategy"] == trial["strategy"] && s["case_id"] == trial["case_id"];
+        let trace: Vec<_> = points.iter().filter(matches).map(|p| &p["point"]).collect();
+        let rows: Vec<_> = samples.iter().filter(matches).collect();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[3]["session"], 3);
+        assert!(rows[3]["after_idle"].as_bool().unwrap());
+        assert_eq!(trial["replay"]["requests"], 6);
+        let active = trial["case_id"] == 2;
+        let policy = trial["strategy"].as_str().unwrap();
+        let released = active && matches!(policy, "unload-after-idle" | "shutdown-after-idle");
+        let shutdown = active && policy == "shutdown-after-idle";
+        assert_eq!(trial["idle"]["triggered"], released);
+        assert_eq!(trace.first().unwrap()["phase"], "start");
+        assert_eq!(trace.last().unwrap()["phase"], "end");
+        assert_eq!(
+            trace.last().unwrap()["servers"],
+            if shutdown {
+                0
+            } else if policy == "bounded-pool" {
+                2
+            } else {
+                1
+            }
+        );
+        if !active {
+            assert!(trial["idle"]["cpu_pct"].is_null());
+        }
+        let expected_resumes = if released {
+            3
+        } else if policy == "lru" {
+            1
+        } else {
+            0
+        };
+        assert_eq!(
+            rows[3..]
+                .iter()
+                .filter(|r| !r["thread_open_ms"].is_null())
+                .count(),
+            expected_resumes
+        );
+        assert_eq!(rows[3]["server_start_ms"].is_number(), shutdown);
+        if policy == "lru" {
+            assert!(
+                rows.iter()
+                    .all(|r| r["loaded_threads"].as_u64().unwrap() <= 2)
+            );
+            assert_eq!(rows[2]["evicted_session"], 1);
+            assert_eq!(rows[5]["evicted_session"], 3);
+        }
+    }
+}

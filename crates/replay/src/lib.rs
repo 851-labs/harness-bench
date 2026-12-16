@@ -14,7 +14,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-pub use protocol::{answer, prompt};
+pub use protocol::{answer, input, prompt};
 use serde_json::{Value, json};
 
 pub const ENGINE: &str = "rust-responses-v1";
@@ -22,13 +22,14 @@ pub const ENGINE: &str = "rust-responses-v1";
 struct Script {
     sessions: usize,
     turns: usize,
+    history_bytes: usize,
     counts: BTreeMap<String, usize>,
 }
 
 impl Script {
     fn respond(&mut self, body: &Value) -> Option<String> {
         let model = body["model"].as_str()?;
-        let (session, turn) = protocol::identify(body)?;
+        let (session, turn) = protocol::identify(body, self.history_bytes)?;
         if session > self.sessions || turn > self.turns {
             return None;
         }
@@ -66,6 +67,10 @@ pub struct Replay {
 
 impl Replay {
     pub fn start(sessions: usize, turns: usize) -> io::Result<Self> {
+        Self::with_history(sessions, turns, 0)
+    }
+
+    pub fn with_history(sessions: usize, turns: usize, history_bytes: usize) -> io::Result<Self> {
         if sessions == 0 || turns == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -82,6 +87,7 @@ impl Replay {
                 let mut script = Script {
                     sessions,
                     turns,
+                    history_bytes,
                     counts: BTreeMap::new(),
                 };
                 for incoming in listener.incoming() {
@@ -140,6 +146,7 @@ mod tests {
         let mut script = Script {
             sessions: 2,
             turns: 1,
+            history_bytes: 0,
             counts: BTreeMap::new(),
         };
         let data = json!({"model":"test","stream":true,"input":[

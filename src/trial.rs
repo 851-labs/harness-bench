@@ -1,7 +1,7 @@
 //! The runner serializes prompts for every policy. Changing the policy changes
 //! only which process owns a thread and what we release after each turn.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -11,13 +11,15 @@ use harness_bench_replay::{self as replay, Replay};
 use serde::Serialize;
 use tokio::time::timeout;
 
-use crate::cli::Plan;
 use crate::environment::{PROVIDER, TrialEnv};
+use crate::idle::{Idle, Point};
 use crate::memory;
+use crate::plan::{Plan, Suite};
 use crate::policy::{Release, Strategy};
 
 #[derive(Debug, Serialize)]
 pub struct Sample {
+    pub case_id: usize,
     pub repeat: usize,
     pub strategy: Strategy,
     pub session: usize,
@@ -32,14 +34,20 @@ pub struct Sample {
     pub servers: usize,
     pub server_bytes: Option<u64>,
     pub retained_bytes: Option<u64>,
+    pub loaded_threads: usize,
+    pub evicted_session: Option<usize>,
+    pub after_idle: bool,
+    pub blocked_ms: f64,
 }
 
 #[derive(Serialize)]
 pub struct Trial {
+    pub case_id: usize,
     pub repeat: usize,
     pub strategy: Strategy,
     pub replay: serde_json::Value,
     pub shutdown_ms: f64,
+    pub idle: Option<Idle>,
     #[serde(skip)]
     pub samples: Vec<Sample>,
 }
@@ -53,7 +61,7 @@ fn footprint(servers: &Servers) -> Option<u64> {
         .sum()
 }
 
-fn ms(duration: Duration) -> f64 {
+pub fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
@@ -64,17 +72,20 @@ struct Runner<'a> {
     binary: &'a Path,
     strategy: Strategy,
     repeat: usize,
+    plan: &'a Plan,
     threads: Vec<Option<String>>,
+    // Front is the least recently used loaded thread. IDs in threads
+    // survive unloading and process exit.
+    loaded: VecDeque<usize>,
 }
 
 impl Runner<'_> {
-    async fn step(&mut self, session: usize, turn: usize) -> Result<Sample> {
+    async fn step(&mut self, session: usize, turn: usize, blocked_ms: f64) -> Result<Sample> {
         let workspace = (session - 1) % self.env.workspaces.len() + 1;
         let cwd = &self.env.workspaces[workspace - 1];
-        let slot = self.strategy.slot(session, workspace);
-        let thread = &mut self.threads[session - 1];
+        let slot = self.strategy.slot(session, workspace, self.plan.pool_size);
         let release = self.strategy.release();
-        let prompt = replay::prompt(session);
+        let prompt = replay::input(session, turn, self.plan.history.bytes());
         let started = Instant::now();
         let mut server_start_ms = None;
         let client = match self.servers.entry(slot) {
@@ -85,13 +96,30 @@ impl Runner<'_> {
                 entry.insert(client)
             }
         };
+        let mut evicted_session = None;
         let mut thread_open_ms = None;
-        if thread.is_none() || release != Release::Keep {
+        if let Some(i) = self.loaded.iter().position(|&s| s == session) {
+            self.loaded.remove(i);
+        } else {
+            if self.strategy == Strategy::Lru && self.loaded.len() == self.plan.lru_size {
+                let oldest = self.loaded.pop_front().context("empty LRU")?;
+                client
+                    .unload(
+                        self.threads[oldest - 1]
+                            .as_deref()
+                            .context("missing LRU thread")?,
+                    )
+                    .await?;
+                evicted_session = Some(oldest);
+            }
+            let thread = &mut self.threads[session - 1];
             let before = Instant::now();
             *thread = Some(client.open(cwd, PROVIDER, thread.as_deref()).await?);
             thread_open_ms = Some(ms(before.elapsed()));
         }
-        let thread_id = thread.as_deref().context("missing thread")?;
+        let thread_id = self.threads[session - 1]
+            .as_deref()
+            .context("missing thread")?;
         let pid = client.pid().context("missing Codex process")?;
         let reply = client.turn(thread_id, &prompt).await?;
         ensure!(
@@ -118,7 +146,7 @@ impl Runner<'_> {
                     .unload(thread_id)
                     .await?
             }
-            Release::Keep => {}
+            Release::Keep => self.loaded.push_back(session),
         }
         let release_ms = if release == Release::Keep {
             0.0
@@ -132,6 +160,11 @@ impl Runner<'_> {
         };
 
         Ok(Sample {
+            case_id: self.plan.case_id,
+            loaded_threads: self.loaded.len(),
+            evicted_session,
+            after_idle: self.plan.suite == Suite::Idle && turn == self.plan.turns,
+            blocked_ms,
             repeat: self.repeat,
             strategy: self.strategy,
             session,
@@ -140,13 +173,81 @@ impl Runner<'_> {
             pid,
             server_start_ms,
             thread_open_ms,
-            first_text_ms: ms(reply.first_at.duration_since(started)),
-            turn_complete_ms: ms(reply.completed_at.duration_since(started)),
+            first_text_ms: blocked_ms + ms(reply.first_at.duration_since(started)),
+            turn_complete_ms: blocked_ms + ms(reply.completed_at.duration_since(started)),
             release_ms,
             servers,
             server_bytes,
             retained_bytes,
         })
+    }
+
+    fn point(&self, start: Instant, phase: &'static str) -> Point {
+        Point {
+            elapsed_ms: ms(start.elapsed()),
+            phase,
+            servers: self.servers.len(),
+            loaded_threads: self.loaded.len(),
+            server_bytes: footprint(&self.servers),
+            process_cpu_ms: self
+                .servers
+                .values()
+                .map(|c| c.pid().and_then(memory::cpu_ms))
+                .sum(),
+        }
+    }
+
+    async fn expire(&mut self) -> Result<()> {
+        if self.strategy == Strategy::ShutdownAfterIdle {
+            self.stop().await?;
+        } else {
+            let server = self.servers.get_mut(&1).context("missing idle server")?;
+            for &session in &self.loaded {
+                server
+                    .unload(
+                        self.threads[session - 1]
+                            .as_deref()
+                            .context("missing idle thread")?,
+                    )
+                    .await?;
+            }
+        }
+        self.loaded.clear();
+        Ok(())
+    }
+
+    async fn idle(&mut self) -> Result<Idle> {
+        let plan = self.plan;
+        let start = Instant::now();
+        let end = start + Duration::from_millis(plan.idle_ms);
+        let mut points = vec![self.point(start, "start")];
+        let mut due = (matches!(
+            self.strategy,
+            Strategy::ShutdownAfterIdle | Strategy::UnloadAfterIdle
+        ) && plan.idle_after_ms <= plan.idle_ms)
+            .then(|| start + Duration::from_millis(plan.idle_after_ms));
+        let period = Duration::from_millis(plan.sample_ms);
+        loop {
+            let wake = (Instant::now() + period).min(end).min(due.unwrap_or(end));
+            if wake > Instant::now() {
+                tokio::time::sleep_until(wake.into()).await;
+            }
+            if due.is_some_and(|at| at <= Instant::now()) {
+                points.push(self.point(start, "before-policy"));
+                timeout(plan.timeout(), self.expire())
+                    .await
+                    .context("idle release timed out")??;
+                points.push(self.point(start, "after-policy"));
+                due = None;
+                continue;
+            }
+            if Instant::now() >= end {
+                break;
+            }
+            points.push(self.point(start, "sample"));
+        }
+        points.push(self.point(start, "end"));
+        Ok(Idle::from_points(points, plan.idle_ms))
     }
 
     async fn stop(&mut self) -> Result<()> {
@@ -158,20 +259,36 @@ impl Runner<'_> {
 }
 
 pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) -> Result<Trial> {
-    let replay =
-        Replay::start(plan.sessions, plan.turns).context("starting local replay server")?;
+    let replay = Replay::with_history(plan.sessions, plan.turns, plan.history.bytes())
+        .context("starting local replay server")?;
     let mut runner = Runner {
         env: TrialEnv::new(&replay.base_url(), plan.workspaces)?,
         binary,
         strategy,
         repeat,
+        plan,
         servers: Servers::new(),
         threads: vec![None; plan.sessions],
+        loaded: VecDeque::new(),
     };
     let mut samples = Vec::new();
+    let mut idle = None;
     for turn in 1..=plan.turns {
-        for session in 1..=plan.sessions {
-            let sample = timeout(plan.timeout(), runner.step(session, turn))
+        if plan.suite == Suite::Idle && turn == plan.turns {
+            idle = Some(runner.idle().await?);
+        }
+        // Revisit recent sessions first so an LRU has both hits and misses.
+        for i in 0..plan.sessions {
+            let session = if idle.is_some() {
+                plan.sessions - i
+            } else {
+                i + 1
+            };
+            let blocked = idle
+                .as_ref()
+                .filter(|_| i == 0)
+                .map_or(0., |gap| gap.blocked_ms);
+            let sample = timeout(plan.timeout(), runner.step(session, turn, blocked))
                 .await
                 .with_context(|| {
                     format!(
@@ -190,6 +307,8 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
     let shutdown_ms = ms(start.elapsed());
     let stats = replay.finish().context("validating replay")?;
     Ok(Trial {
+        case_id: plan.case_id,
+        idle,
         repeat,
         strategy,
         replay: stats,

@@ -1,6 +1,8 @@
 mod cli;
 mod environment;
+mod idle;
 mod memory;
+mod plan;
 mod policy;
 mod report;
 mod scratch;
@@ -11,6 +13,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail, ensure};
 use cli::{Action, Run};
+use plan::Plan;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -31,7 +34,21 @@ async fn main() -> Result<()> {
 }
 
 async fn run(args: Run) -> Result<()> {
-    let plan = args.plan;
+    let plans = &args.plans;
+    let total: usize = plans.iter().map(Plan::trials).sum();
+    if args.dry_run {
+        let waits: u128 = plans
+            .iter()
+            .map(|p| p.idle_ms as u128 * p.trials() as u128)
+            .sum();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "harness":"codex", "trials":total, "scheduled_idle_ms": waits, "plans":plans
+            }))?
+        );
+        return Ok(());
+    }
     let started = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_millis();
@@ -48,26 +65,29 @@ async fn run(args: Run) -> Result<()> {
         binary = std::path::absolute(binary)?;
     }
     let version = environment::codex_version(&binary).await?;
-    let mut output = report::Output::new(output, &plan, started, &version)?;
-    eprintln!(
-        "{version} · local Rust replay · sessions={} turns={} workspaces={}",
-        plan.sessions, plan.turns, plan.workspaces
-    );
-    let mut trials = Vec::new();
-    for repeat in 1..=plan.repeats {
-        for strategy in plan.order(repeat) {
-            eprintln!(
-                "[{}/{}] {} (repeat {repeat})",
-                trials.len() + 1,
-                plan.repeats * plan.strategies.len(),
-                strategy.name()
-            );
-            let trial = trial::run(&plan, repeat, strategy, &binary)
-                .await
-                .with_context(|| format!("{} trial {repeat} failed", strategy.name()))?;
-            output.record(&trial)?;
-            trials.push(trial);
+    let mut output = report::Output::new(output, plans, started, &version)?;
+    eprintln!("{version} · local Rust replay · {} case(s)", plans.len());
+    let mut done = 0;
+    for plan in plans {
+        eprintln!("Case {} · {}", plan.case_id, plan.label());
+        let mut trials = Vec::new();
+        for repeat in 1..=plan.repeats {
+            for strategy in plan.order(repeat) {
+                eprintln!(
+                    "[{}/{}] {} (repeat {repeat})",
+                    done + 1,
+                    total,
+                    strategy.name()
+                );
+                let trial = trial::run(plan, repeat, strategy, &binary)
+                    .await
+                    .with_context(|| format!("{} trial {repeat} failed", strategy.name()))?;
+                output.record(&trial)?;
+                trials.push(trial);
+                done += 1;
+            }
         }
+        output.summarize(plan, &trials);
     }
-    output.finish(&plan, &trials)
+    output.finish()
 }

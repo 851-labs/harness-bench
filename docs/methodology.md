@@ -1,6 +1,6 @@
 # Lifecycle benchmark methodology
 
-The question for v0.1 is how process placement and thread retention affect a sequence of short conversations. All five strategies use the same Codex app-server client, fixture generator, and clock. Run on an otherwise idle machine. Use the release build and keep the binary versions and workload fixed when comparing results.
+The question for the lifecycle suite is how process placement and thread retention affect a sequence of short conversations. All five strategies use the same Codex app-server client, fixture generator, and clock. Run on an otherwise idle machine. Use the release build and keep the binary versions and workload fixed when comparing results.
 
 ## Execution
 

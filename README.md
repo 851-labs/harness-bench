@@ -2,7 +2,7 @@
 
 Compare how a coding agent uses time and memory when you change the lifetime of its processes and conversations.
 
-Version 0.1 runs the **real Codex CLI** against a local Responses API server built into the benchmark. Each trial gets empty workspaces and a temporary Codex home. The server checks the conversation history and streams a predictable reply. You can measure launch, resume and teardown without a model API key, a ChatGPT login or a live model.
+Version 0.2 runs the **real Codex CLI** against a local Responses API server built into the benchmark. Each trial gets empty workspaces and a temporary Codex home. The server checks the conversation history and streams a predictable reply. You can measure launch, resume and teardown without a model API key, a ChatGPT login or a live model.
 
 ## Quick start
 
@@ -12,7 +12,7 @@ Build with Rust 1.88+ and Cargo. The only external executable needed to run tria
 cargo run --locked --release -- run
 ```
 
-The default run compares five policies. Each trial sends three prompts to each of four conversations distributed across two empty workspaces. Five repetitions give each policy one turn at the front of the run order. The CLI prints a comparison and writes a new directory under `results/`.
+The default lifecycle suite compares five policies. Each trial sends three prompts to each of four conversations distributed across two empty workspaces. Five repetitions give each policy one turn at the front of the run order. The CLI prints a comparison and writes a new directory under `results/`.
 
 To compare just the cost of unloading a conversation, run the following from the repo root.
 
@@ -27,7 +27,16 @@ cargo build --release --locked
 
 Use a new output path for each run. Run `harness-bench run --help` for all options, including `--codex /path/to/codex` if Codex is outside your PATH. You can also install the binary with `cargo install --locked --path .`.
 
-## What changes between trials?
+## Idle and history tests
+
+```sh
+harness-bench run --suite idle --sessions 8 --idle-ms 0,1000 --idle-after-ms 500
+harness-bench run --suite idle --sweep --dry-run
+```
+
+The [idle suite](docs/idle.md) measures CPU, MiB-seconds and restoration after a pause. The full sweep schedules over six hours of idle time. Use `--dry-run` to inspect it first. The `--history` option sets the initial context for each session. Short adds no padding, medium adds 16 KiB of generated source text and long adds 128 KiB. The replay server checks that the original context survives every resume.
+
+## What changes between lifecycle trials?
 
 | Strategy | App-server lifetime | What happens on the next prompt |
 | --- | --- | --- |
@@ -37,7 +46,7 @@ Use a new output path for each run. Run `harness-bench run --help` for all optio
 | `shared` | One process for the trial | Use the loaded thread on the shared server |
 | `shared-evict` | One process for the trial | Resume the thread after an explicit unload |
 
-All policies send prompts sequentially in the same round-robin order. The runner waits for the current turn to finish before submitting the next prompt. This isolates lifecycle overhead. Throughput under parallel load, MCP costs, long idle periods and model quality are outside v0.1.
+All lifecycle policies send prompts sequentially in the same round-robin order. The runner waits for the current turn to finish before submitting the next prompt. This isolates lifecycle overhead. Use a separate suite for idle time.
 
 ## Read the table
 
@@ -62,7 +71,7 @@ You can use `harness-bench report <directory>` with just the benchmark binary, i
 
 ## Development
 
-The workspace uses `serde` and `serde_json` for records and protocol messages, `tokio` for child processes, timeouts and cancellation, and `anyhow` for error context. On macOS, `libc` provides process memory measurements. Replay uses only `serde_json` and the Rust standard library. No JavaScript runtime, fixture download or separate server is needed.
+The workspace uses `serde` and `serde_json` for records and protocol messages, `tokio` for child processes, timeouts and cancellation, and `anyhow` for error context. On macOS and Linux, `libc` provides platform resource measurements. Replay uses only `serde_json` and the Rust standard library. No JavaScript runtime, fixture download or separate server is needed.
 
 ```sh
 cargo tree --locked --workspace --depth 1

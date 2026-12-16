@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
-use std::time::Duration;
 
+use crate::plan::{History, Plan, Suite};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::policy::Strategy;
 
@@ -19,26 +19,40 @@ const HELP: &str = r#"Compare Codex process lifetimes using deterministic local 
 
 const REPORT_HELP: &str =
     "Print a saved comparison from a completed run.\n\n  harness-bench report <DIRECTORY>";
-const RUN_HELP: &str = r#"Run serialized Codex lifecycle trials against local scripted responses.
+const RUN_HELP: &str = r#"Run Codex against deterministic local responses.
 
   harness-bench run [OPTIONS]
 
-  --sessions N        Independent conversations (default 4)
+  --suite NAME        lifecycle (default) or idle
+  --harness codex     Run the native Codex CLI
+  --sessions LIST     Conversations per case (default 4)
   --workspaces N      Working directories in rotation (default min(2, sessions))
   --turns N           Prompts per conversation (default 3)
-  --repeats N         Trials per strategy with rotating order (default 5)
-  --strategy LIST     Comma-separated strategies, repeatable (default all)
-  --timeout-secs N    Timeout for each turn and for shutdown (default 30)
+  --repeats N         Trials per strategy (lifecycle 5, other suites 1)
+  --strategy LIST     Strategies for this suite, repeatable (default all)
+  --history LIST      short,medium,long initial context (default short)
+  --timeout-secs N    Deadline per operation, excluding idle waits (default 30)
   --output, --out DIR New result directory (default results/<timestamp>-<pid>)
   --codex PATH        Codex executable (default codex)
+  --dry-run           Print the resolved plan as JSON without running Codex
   -h, --help          Print help
 
-Strategies
-  per-turn        Restart and resume on each follow-up
-  per-session     Keep one server per conversation
-  per-workspace   Keep one server per workspace
-  shared          Keep one server with all conversations loaded
-  shared-evict    Keep one server and unload each thread after use"#;
+Lifecycle strategies
+  per-turn, per-session, per-workspace, shared, shared-evict
+
+Idle strategies
+  keep-alive, unload-after-idle, shutdown-after-idle, lru, bounded-pool
+
+  --idle-ms LIST      Idle gaps before the final round (default 1000)
+  --idle-secs LIST    Specify the gaps in whole seconds instead
+  --idle-after-ms N   Unload or shut down at this threshold (default 500)
+  --sample-ms N       Idle sampling period (default 250)
+  --lru-size N        Maximum number of resident threads under LRU (default 2)
+  --pool-size N       Maximum app-servers under bounded-pool (default 2)
+  --sweep             Idle matrix of 1,8,32,64 sessions × 0,5,30,60,300 seconds
+                      × short,medium,long histories. Explicit lists override axes.
+
+Lists use commas. Use --dry-run to check the number of trials and idle time."#;
 
 #[derive(Debug)]
 pub enum Action {
@@ -49,33 +63,10 @@ pub enum Action {
 
 #[derive(Debug)]
 pub struct Run {
-    pub plan: Plan,
+    pub plans: Vec<Plan>,
+    pub dry_run: bool,
     pub output: Option<PathBuf>,
     pub codex: PathBuf,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Plan {
-    pub sessions: usize,
-    pub workspaces: usize,
-    pub turns: usize,
-    pub repeats: usize,
-    pub strategies: Vec<Strategy>,
-    pub timeout_secs: u16,
-}
-
-impl Plan {
-    pub fn timeout(&self) -> Duration {
-        Duration::from_secs(self.timeout_secs.into())
-    }
-
-    pub fn order(&self, repeat: usize) -> impl Iterator<Item = Strategy> + '_ {
-        let offset = (repeat - 1) % self.strategies.len();
-        self.strategies[offset..]
-            .iter()
-            .chain(&self.strategies[..offset])
-            .copied()
-    }
 }
 
 pub fn parse() -> Action {
@@ -110,9 +101,39 @@ fn parse_from(args: &[OsString]) -> Result<Action> {
     }
 }
 
+fn choice<T: DeserializeOwned>(value: &str, flag: &str) -> Result<T> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned()))
+        .with_context(|| format!("invalid {flag} value '{value}'. See harness-bench run --help"))
+}
+
+fn count(s: &str, flag: &str) -> Result<u16> {
+    s.parse::<NonZeroU16>()
+        .map(NonZeroU16::get)
+        .with_context(|| format!("{flag} must be an integer from 1 to 65535"))
+}
+
+fn millis(s: &str, flag: &str) -> Result<u64> {
+    s.parse::<u32>()
+        .map(u64::from)
+        .with_context(|| format!("{flag} expects nonnegative whole numbers"))
+}
+
+fn list<T: PartialEq>(s: &str, mut parse: impl FnMut(&str) -> Result<T>) -> Result<Vec<T>> {
+    let mut values = Vec::new();
+    for name in s.split(',') {
+        let value = parse(name)?;
+        ensure!(!values.contains(&value), "duplicate value '{name}'");
+        values.push(value);
+    }
+    Ok(values)
+}
+
 fn parse_run(args: &[OsString]) -> Result<Action> {
     let (mut sessions, mut workspaces, mut turns, mut repeats, mut timeout_secs) =
-        (4, None, 3, 5, 30);
+        (None, None, 3, None, 30);
+    let (mut suite, mut histories, mut gaps) = (Suite::Lifecycle, None, None);
+    let (mut idle_after_ms, mut sample_ms, mut pool_size, mut lru_size) = (500, 250, 2, 2);
+    let (mut dry_run, mut sweep) = (false, false);
     let mut strategies = Vec::new();
     let mut codex = PathBuf::from("codex");
     let mut output = None;
@@ -131,6 +152,15 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
             flag == "--strategy" || seen.insert(flag),
             "duplicate {flag}"
         );
+        if matches!(flag, "--dry-run" | "--sweep") {
+            ensure!(inline.is_none(), "{flag} takes no value");
+            if flag == "--dry-run" {
+                dry_run = true;
+            } else {
+                sweep = true;
+            }
+            continue;
+        }
         let supplied = inline.or_else(|| {
             args.next()
                 .filter(|arg| !arg.as_encoded_bytes().starts_with(b"-"))
@@ -141,33 +171,35 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
                 .filter(|v| !v.is_empty())
                 .with_context(|| format!("missing value for {flag}"))
         };
-        let number = || {
+        let text = || {
             value()?
                 .to_str()
-                .and_then(|s| s.parse::<NonZeroU16>().ok())
-                .map(NonZeroU16::get)
-                .with_context(|| format!("{flag} must be an integer from 1 to 65535"))
+                .with_context(|| format!("invalid text for {flag}"))
         };
+        let number = || count(text()?, flag);
         match flag {
-            "--sessions" => sessions = number()?.into(),
-            "--workspaces" => workspaces = Some(number()?.into()),
+            "--harness" => ensure!(text()? == "codex", "only --harness codex is supported"),
+            "--suite" => suite = choice(text()?, flag)?,
+            "--sessions" => sessions = Some(list(text()?, |s| Ok(usize::from(count(s, flag)?)))?),
+            "--workspaces" => workspaces = Some(usize::from(number()?)),
             "--turns" => turns = number()?.into(),
-            "--repeats" => repeats = number()?.into(),
+            "--repeats" => repeats = Some(usize::from(number()?)),
             "--timeout-secs" => timeout_secs = number()?,
             "--codex" => codex = value()?.into(),
             "--output" => output = Some(value()?.into()),
+            "--history" => histories = Some(list(text()?, |s| choice(s, flag))?),
+            "--idle-ms" | "--idle-secs" => {
+                ensure!(gaps.is_none(), "choose one of --idle-ms and --idle-secs");
+                let multiplier = if flag == "--idle-ms" { 1 } else { 1000 };
+                gaps = Some(list(text()?, |s| Ok(millis(s, flag)? * multiplier))?);
+            }
+            "--idle-after-ms" => idle_after_ms = millis(text()?, flag)?,
+            "--sample-ms" => sample_ms = number()?.into(),
+            "--pool-size" => pool_size = number()?.into(),
+            "--lru-size" => lru_size = number()?.into(),
             "--strategy" => {
-                for name in value()?
-                    .to_str()
-                    .context("invalid strategy list")?
-                    .split(',')
-                {
-                    let strategy = Strategy::ALL
-                        .into_iter()
-                        .find(|s| s.name() == name)
-                        .with_context(|| {
-                            format!("unknown strategy '{name}'. See harness-bench run --help")
-                        })?;
+                for name in text()?.split(',') {
+                    let strategy: Strategy = choice(name, flag)?;
                     ensure!(!strategies.contains(&strategy), "duplicate strategy {name}");
                     strategies.push(strategy);
                 }
@@ -175,23 +207,74 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
             _ => bail!("unknown option '{flag}'. See harness-bench run --help"),
         }
     }
-    let workspaces = workspaces.unwrap_or(sessions.min(2));
-    ensure!(
-        workspaces <= sessions,
-        "--workspaces cannot exceed --sessions"
-    );
+    if suite != Suite::Idle {
+        for flag in [
+            "--idle-ms",
+            "--idle-secs",
+            "--idle-after-ms",
+            "--sample-ms",
+            "--lru-size",
+            "--sweep",
+            "--pool-size",
+        ] {
+            ensure!(!seen.contains(flag), "{flag} requires --suite idle");
+        }
+    }
     if strategies.is_empty() {
-        strategies.extend(Strategy::ALL);
+        strategies.extend_from_slice(suite.strategies());
+    }
+    for strategy in &strategies {
+        ensure!(
+            suite.strategies().contains(strategy),
+            "{} is not available for {suite:?}",
+            strategy.name()
+        );
+    }
+    let sizes = sessions.unwrap_or_else(|| if sweep { vec![1, 8, 32, 64] } else { vec![4] });
+    let histories = histories.unwrap_or_else(|| {
+        if sweep {
+            vec![History::Short, History::Medium, History::Long]
+        } else {
+            vec![History::Short]
+        }
+    });
+    let gaps = gaps.unwrap_or_else(|| {
+        if sweep {
+            vec![0, 5_000, 30_000, 60_000, 300_000]
+        } else if suite == Suite::Idle {
+            vec![1000]
+        } else {
+            vec![0]
+        }
+    });
+    let mut plans = Vec::new();
+    for sessions in sizes {
+        for &history in &histories {
+            for &idle_ms in &gaps {
+                let plan = Plan {
+                    case_id: plans.len() + 1,
+                    suite,
+                    sessions,
+                    workspaces: workspaces.unwrap_or(sessions.min(2)),
+                    turns,
+                    repeats: repeats.unwrap_or(if suite == Suite::Lifecycle { 5 } else { 1 }),
+                    strategies: strategies.clone(),
+                    timeout_secs,
+                    history,
+                    idle_ms,
+                    idle_after_ms,
+                    sample_ms,
+                    pool_size,
+                    lru_size,
+                };
+                plan.validate()?;
+                plans.push(plan);
+            }
+        }
     }
     Ok(Action::Run(Run {
-        plan: Plan {
-            sessions,
-            workspaces,
-            turns,
-            repeats,
-            strategies,
-            timeout_secs,
-        },
+        plans,
+        dry_run,
         codex,
         output,
     }))
@@ -210,12 +293,12 @@ mod tests {
         let Action::Run(run) = parse_args(&["run", "--sessions", "1"]).unwrap() else {
             unreachable!()
         };
-        let plan = run.plan;
+        let plan = &run.plans[0];
         assert_eq!(
             (plan.workspaces, plan.turns, plan.repeats, plan.timeout_secs),
             (1, 3, 5, 30)
         );
-        assert_eq!(plan.strategies, Strategy::ALL);
+        assert_eq!(plan.strategies, Strategy::LIFECYCLE);
         let mut expected = plan.strategies.clone();
         expected.rotate_left(1);
         assert_eq!(plan.order(2).collect::<Vec<_>>(), expected);
@@ -238,13 +321,13 @@ mod tests {
             unreachable!()
         };
         assert_eq!(
-            run.plan.strategies,
+            run.plans[0].strategies,
             [Strategy::PerTurn, Strategy::Shared, Strategy::SharedEvict]
         );
-        assert_eq!(run.plan.turns, 5);
+        assert_eq!(run.plans[0].turns, 5);
         assert_eq!(run.codex, PathBuf::from("/path with spaces/codex"));
         assert_eq!(run.output, Some(PathBuf::from("out dir")));
-        for s in Strategy::ALL {
+        for s in Strategy::LIFECYCLE {
             assert_eq!(serde_json::to_value(s).unwrap(), s.name());
             assert!(RUN_HELP.contains(s.name()));
         }
@@ -274,5 +357,37 @@ mod tests {
                 "{args}"
             );
         }
+    }
+
+    #[test]
+    fn idle_matrix_and_overrides() {
+        let Action::Run(run) =
+            parse_args(&["run", "--suite", "idle", "--sweep", "--dry-run"]).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(run.plans.len(), 60);
+        assert_eq!(run.plans.iter().map(Plan::trials).sum::<usize>(), 300);
+        assert_eq!(
+            run.plans
+                .iter()
+                .map(|p| p.idle_ms * p.trials() as u64)
+                .sum::<u64>(),
+            23_700_000
+        );
+        assert!(run.plans.iter().all(|p| p.workspaces <= p.sessions));
+        let Action::Run(run) = parse_args(&[
+            "run",
+            "--suite=idle",
+            "--sweep",
+            "--sessions=2",
+            "--idle-secs=0,1",
+            "--history=medium",
+        ])
+        .unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(run.plans.len(), 2);
+        assert_eq!(run.plans[1].idle_ms, 1000);
     }
 }

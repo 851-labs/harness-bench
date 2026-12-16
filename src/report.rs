@@ -6,12 +6,12 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::cli::Plan;
 use crate::memory;
+use crate::plan::{Plan, Suite};
 use crate::policy::Strategy;
 use crate::trial::Trial;
 
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 const MIB: f64 = 1_048_576.0;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -46,11 +46,36 @@ impl Latencies {
 struct Summary {
     schema_version: u32,
     memory_kind: String,
+    #[serde(default)]
+    plans: Vec<Plan>,
     strategies: Vec<Row>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+struct IdleRow {
+    return_first_text: Latencies,
+    first_return_ms: Option<f64>,
+    median_gap_end_mib: Option<f64>,
+    median_mib_seconds: Option<f64>,
+    median_cpu_pct: Option<f64>,
+    median_maintenance_ms: Option<f64>,
+    resumes: usize,
+    evictions: usize,
+    policy_triggers: usize,
+}
+
+fn median_of(iter: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    let mut values = iter.collect::<Option<Vec<_>>>()?;
+    values.sort_by(f64::total_cmp);
+    median(&values)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 struct Row {
+    #[serde(default)]
+    case_id: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idle: Option<IdleRow>,
     strategy: Strategy,
     trials: usize,
     initial_first_text: Latencies,
@@ -75,12 +100,7 @@ impl Row {
             .collect();
         let samples = || runs.iter().flat_map(|r| r.samples.iter());
         let memory = |read: fn(&Trial) -> Option<u64>| {
-            let mut values: Vec<_> = runs
-                .iter()
-                .map(|r| read(r).map(|v| v as f64 / MIB))
-                .collect::<Option<_>>()?;
-            values.sort_by(f64::total_cmp);
-            median(&values)
+            median_of(runs.iter().map(|r| read(r).map(|v| v as f64 / MIB)))
         };
         let max_memory = memory(|r| {
             r.samples.iter().try_fold(0, |largest, s| {
@@ -92,7 +112,30 @@ impl Row {
             .map(|s| s.turn_complete_ms + s.release_ms)
             .sum::<f64>()
             + runs.iter().map(|r| r.shutdown_ms).sum::<f64>();
+        let gaps = || runs.iter().filter_map(|r| r.idle.as_ref());
+        let idle = runs[0].idle.as_ref().map(|_| IdleRow {
+            return_first_text: Latencies::from(
+                samples().filter(|s| s.after_idle).map(|s| s.first_text_ms),
+            ),
+            first_return_ms: median_of(runs.iter().map(|r| {
+                r.samples
+                    .iter()
+                    .find(|s| s.after_idle)
+                    .map(|s| s.first_text_ms)
+            })),
+            median_gap_end_mib: median_of(gaps().map(|g| g.retained_bytes.map(|n| n as f64 / MIB))),
+            median_mib_seconds: median_of(gaps().map(|g| g.mib_seconds)),
+            median_cpu_pct: median_of(gaps().map(|g| g.cpu_pct)),
+            median_maintenance_ms: median_of(gaps().map(|g| Some(g.maintenance_ms))),
+            resumes: samples()
+                .filter(|s| s.after_idle && s.thread_open_ms.is_some())
+                .count(),
+            evictions: samples().filter(|s| s.evicted_session.is_some()).count(),
+            policy_triggers: gaps().filter(|g| g.triggered).count(),
+        });
         Self {
+            case_id: runs[0].case_id,
+            idle,
             strategy,
             trials: runs.len(),
             initial_first_text: Latencies::from(
@@ -129,11 +172,56 @@ fn cell(v: Option<f64>) -> String {
 }
 
 fn show(summary: &Summary) {
-    println!(
-        "{:<15} {:>9} {:>10} {:>9} {:>11} {:>7} {:>6} {:>10} {:>10}",
-        "Strategy", "First", "Follow-up", "p95", "ms/turn", "Starts", "Live", "Max MiB", "End MiB"
-    );
+    let mut last_case = None;
     for row in &summary.strategies {
+        if last_case != Some(row.case_id) {
+            last_case = Some(row.case_id);
+            if let Some(plan) = summary.plans.iter().find(|p| p.case_id == row.case_id) {
+                println!("\nCase {} · {}", plan.case_id, plan.label());
+            }
+            if row.idle.is_some() {
+                println!(
+                    "{:<21} {:>9} {:>9} {:>9} {:>10} {:>10} {:>8} {:>8} {:>8}",
+                    "Strategy",
+                    "First",
+                    "Return",
+                    "p95",
+                    "Idle MiB",
+                    "MiB·s",
+                    "CPU %",
+                    "Resumes",
+                    "Evicts"
+                );
+            } else {
+                println!(
+                    "{:<15} {:>9} {:>10} {:>9} {:>11} {:>7} {:>6} {:>10} {:>10}",
+                    "Strategy",
+                    "First",
+                    "Follow-up",
+                    "p95",
+                    "ms/turn",
+                    "Starts",
+                    "Live",
+                    "Max MiB",
+                    "End MiB"
+                );
+            }
+        }
+        if let Some(i) = &row.idle {
+            println!(
+                "{:<21} {:>9} {:>9} {:>9} {:>10} {:>10} {:>8} {:>8} {:>8}",
+                row.strategy.name(),
+                cell(i.first_return_ms),
+                cell(i.return_first_text.median_ms),
+                cell(i.return_first_text.p95_ms),
+                cell(i.median_gap_end_mib),
+                cell(i.median_mib_seconds),
+                cell(i.median_cpu_pct),
+                i.resumes,
+                i.evictions
+            );
+            continue;
+        }
         println!(
             "{:<15} {:>9} {:>10} {:>9} {:>11.1} {:>7} {:>6} {:>10} {:>10}",
             row.strategy.name(),
@@ -147,10 +235,17 @@ fn show(summary: &Summary) {
             cell(row.median_retained_mib)
         );
     }
-    println!(
-        "\nFirst and Follow-up are median ms to first text. Follow-up p95 requires 20 samples."
-    );
-    println!("ms/turn includes teardown. Starts per trial. Live is the maximum server count.");
+    if summary.strategies.first().is_some_and(|s| s.idle.is_some()) {
+        println!(
+            "\nFirst and Return are median ms to first text for the first and all post-idle prompts."
+        );
+        println!("Idle MiB is sampled just before return. Resumes and LRU evictions are totals.");
+    } else {
+        println!(
+            "\nFirst and Follow-up are median ms to first text. Follow-up p95 requires 20 samples."
+        );
+        println!("ms/turn includes teardown. Starts per trial. Live is the maximum server count.");
+    }
     println!(
         "Memory uses sampled Codex processes only ({}).",
         summary.memory_kind
@@ -167,7 +262,7 @@ pub fn read(directory: &Path) -> Result<()> {
     })?;
     let summary: Summary = serde_json::from_slice(&data)?;
     ensure!(
-        summary.schema_version == SCHEMA,
+        (1..=SCHEMA).contains(&summary.schema_version),
         "unsupported summary schema"
     );
     show(&summary);
@@ -178,10 +273,12 @@ pub struct Output {
     path: PathBuf,
     samples: BufWriter<File>,
     trials: BufWriter<File>,
+    idle: Option<BufWriter<File>>,
+    summary: Summary,
 }
 
 impl Output {
-    pub fn new(path: PathBuf, plan: &Plan, start: u128, codex: &str) -> Result<Self> {
+    pub fn new(path: PathBuf, plans: &[Plan], start: u128, codex: &str) -> Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -198,13 +295,26 @@ impl Output {
             "memory_kind": memory::KIND,
             "build": if cfg!(debug_assertions) { "debug" } else { "release" },
             "model": crate::environment::MODEL,
-            "plan": plan
+            "harness": "codex",
+            "plans": plans,
+            "plan": (plans.len() == 1).then(|| &plans[0]),
         });
         fs::write(
             path.join("manifest.json"),
             serde_json::to_vec_pretty(&manifest)?,
         )?;
         Ok(Self {
+            idle: if plans[0].suite == Suite::Idle {
+                Some(BufWriter::new(File::create_new(path.join("idle.jsonl"))?))
+            } else {
+                None
+            },
+            summary: Summary {
+                schema_version: SCHEMA,
+                memory_kind: memory::KIND.to_owned(),
+                plans: plans.to_vec(),
+                strategies: Vec::new(),
+            },
             samples: BufWriter::new(File::create_new(path.join("samples.jsonl"))?),
             trials: BufWriter::new(File::create_new(path.join("trials.jsonl"))?),
             path,
@@ -212,6 +322,18 @@ impl Output {
     }
 
     pub fn record(&mut self, trial: &Trial) -> Result<()> {
+        if let (Some(writer), Some(gap)) = (&mut self.idle, &trial.idle) {
+            for point in &gap.points {
+                serde_json::to_writer(
+                    &mut *writer,
+                    &json!({
+                        "case_id":trial.case_id,"repeat":trial.repeat,"strategy":trial.strategy,"point": point
+                    }),
+                )?;
+                writeln!(writer)?;
+            }
+            writer.flush()?;
+        }
         for sample in &trial.samples {
             serde_json::to_writer(&mut self.samples, sample)?;
             writeln!(self.samples)?;
@@ -223,16 +345,14 @@ impl Output {
         Ok(())
     }
 
-    pub fn finish(self, plan: &Plan, trials: &[Trial]) -> Result<()> {
-        let summary = Summary {
-            schema_version: SCHEMA,
-            memory_kind: memory::KIND.to_owned(),
-            strategies: plan
-                .strategies
-                .iter()
-                .map(|&s| Row::aggregate(s, trials))
-                .collect(),
-        };
+    pub fn summarize(&mut self, plan: &Plan, trials: &[Trial]) {
+        self.summary
+            .strategies
+            .extend(plan.strategies.iter().map(|&s| Row::aggregate(s, trials)));
+    }
+
+    pub fn finish(self) -> Result<()> {
+        let summary = self.summary;
         let temp = self.path.join("summary.tmp");
         fs::write(&temp, serde_json::to_vec_pretty(&summary)?)?;
         fs::rename(&temp, self.path.join("summary.json"))?;

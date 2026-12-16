@@ -9,13 +9,34 @@ pub fn prompt(session: usize) -> String {
     format!("{PREFIX}{session:04}")
 }
 
+/// Only the first user message carries the context. Subsequent requests
+/// must reproduce it through the harness's persisted conversation history.
+pub fn input(session: usize, turn: usize, history_bytes: usize) -> String {
+    let mut text = prompt(session);
+    if turn == 1 && history_bytes > 0 {
+        let target = text.len() + history_bytes;
+        let mut line = 0;
+        while text.len() < target {
+            write!(
+                text,
+                "\nfn entry_{session}_{line}() -> u64 {{ {} }}",
+                line * 17
+            )
+            .unwrap();
+            line += 1;
+        }
+        text.truncate(target);
+    }
+    text
+}
+
 pub fn answer(session: usize, turn: usize) -> String {
     format!("harness-bench session={session:04} turn={turn:04}")
 }
 
 /// Reconstruct the turn from the transcript. In particular, an empty history
 /// on a resumed thread must never produce the expected follow-up answer.
-pub fn identify(body: &Value) -> Option<(usize, usize)> {
+pub fn identify(body: &Value, history_bytes: usize) -> Option<(usize, usize)> {
     if body["stream"] != true {
         return None;
     }
@@ -33,9 +54,14 @@ pub fn identify(body: &Value) -> Option<(usize, usize)> {
                 if text.starts_with("<environment_context>") {
                     continue;
                 }
-                let id = text.strip_prefix(PREFIX)?.parse::<usize>().ok()?;
+                let id = text
+                    .lines()
+                    .next()?
+                    .strip_prefix(PREFIX)?
+                    .parse::<usize>()
+                    .ok()?;
                 if id == 0
-                    || text != prompt(id)
+                    || text != input(id, prompts + 1, history_bytes)
                     || prompts != replies
                     || *session.get_or_insert(id) != id
                 {
@@ -114,35 +140,44 @@ mod tests {
     }
 
     #[test]
+    fn history_is_checked_even_when_the_session_marker_matches() {
+        let mut body = json!({"stream":true, "input":[user(&input(3, 1, 16384)),
+            {"role":"assistant","content":[{"text":answer(3,1)}]},user(&prompt(3))]});
+        assert_eq!(identify(&body, 16384), Some((3, 2)));
+        body["input"][0] = user(&input(3, 1, 16383));
+        assert_eq!(identify(&body, 16384), None);
+    }
+
+    #[test]
     fn follow_up_requires_the_same_session_and_the_exact_history() {
         let mut body = json!({"stream":true, "input":[
             user("<environment_context>"), user(&prompt(3)),
             {"role":"assistant","content":[{"type":"output_text","text":answer(3,1)}]},
             user(&prompt(3))
         ]});
-        assert_eq!(identify(&body), Some((3, 2)));
+        assert_eq!(identify(&body, 0), Some((3, 2)));
         body["input"][3] = user(&prompt(2));
-        assert_eq!(identify(&body), None);
+        assert_eq!(identify(&body, 0), None);
         body["input"][3] = user(&prompt(3));
         body["input"][2]["content"][0]["text"] = json!(answer(3, 2));
-        assert_eq!(identify(&body), None);
+        assert_eq!(identify(&body, 0), None);
         body["input"].as_array_mut().unwrap().remove(2);
-        assert_eq!(identify(&body), None);
+        assert_eq!(identify(&body, 0), None);
     }
 
     #[test]
     fn unrelated_text_cannot_match_a_marker_earlier_in_the_transcript() {
         let mut body = json!({"stream":true, "input":[user(&prompt(1)), user("unrelated text")]});
-        assert_eq!(identify(&body), None);
+        assert_eq!(identify(&body, 0), None);
         body["input"].as_array_mut().unwrap().pop();
         body["input"][0]["content"]
             .as_array_mut()
             .unwrap()
             .push(json!({"text":"extra"}));
-        assert_eq!(identify(&body), None);
+        assert_eq!(identify(&body, 0), None);
         body["input"] = json!([user(&prompt(1))]);
         body["stream"] = json!(false);
-        assert_eq!(identify(&body), None);
+        assert_eq!(identify(&body, 0), None);
     }
 
     #[test]

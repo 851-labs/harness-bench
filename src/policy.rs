@@ -16,6 +16,11 @@ pub enum Strategy {
     Shared,
     /// Keep one server and unload the active thread immediately after every turn.
     SharedEvict,
+    KeepAlive,
+    UnloadAfterIdle,
+    ShutdownAfterIdle,
+    Lru,
+    BoundedPool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,12 +31,19 @@ pub enum Release {
 }
 
 impl Strategy {
-    pub const ALL: [Self; 5] = [
+    pub const LIFECYCLE: [Self; 5] = [
         Self::PerTurn,
         Self::PerSession,
         Self::PerWorkspace,
         Self::Shared,
         Self::SharedEvict,
+    ];
+    pub const IDLE: [Self; 5] = [
+        Self::KeepAlive,
+        Self::UnloadAfterIdle,
+        Self::ShutdownAfterIdle,
+        Self::Lru,
+        Self::BoundedPool,
     ];
 
     pub fn name(self) -> &'static str {
@@ -41,15 +53,21 @@ impl Strategy {
             Self::PerWorkspace => "per-workspace",
             Self::Shared => "shared",
             Self::SharedEvict => "shared-evict",
+            Self::KeepAlive => "keep-alive",
+            Self::UnloadAfterIdle => "unload-after-idle",
+            Self::ShutdownAfterIdle => "shutdown-after-idle",
+            Self::Lru => "lru",
+            Self::BoundedPool => "bounded-pool",
         }
     }
 
     /// Servers sharing a slot can service subsequent turns in this trial.
-    pub fn slot(self, session: usize, workspace: usize) -> usize {
+    pub fn slot(self, session: usize, workspace: usize, pool_size: usize) -> usize {
         match self {
             Self::PerSession => session,
             Self::PerWorkspace => workspace,
-            Self::PerTurn | Self::Shared | Self::SharedEvict => 1,
+            Self::BoundedPool => 1 + (session - 1) % pool_size,
+            _ => 1,
         }
     }
 
@@ -75,8 +93,9 @@ mod tests {
             (PerWorkspace, [1, 2, 1], Release::Keep),
             (Shared, [1, 1, 1], Release::Keep),
             (SharedEvict, [1, 1, 1], Release::Unload),
+            (BoundedPool, [1, 2, 1], Release::Keep),
         ] {
-            let actual = [1, 2, 3].map(|s| policy.slot(s, 1 + (s - 1) % 2));
+            let actual = [1, 2, 3].map(|s| policy.slot(s, 1 + (s - 1) % 2, 2));
             assert_eq!(actual, slots);
             assert_eq!(policy.release(), release);
         }
