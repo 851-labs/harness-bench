@@ -64,6 +64,56 @@ struct IdleRow {
     policy_triggers: usize,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct ParallelRow {
+    first_text: Latencies,
+    peer_first_text: Latencies,
+    setup: Latencies,
+    wave: Latencies,
+    interrupt: Latencies,
+    recovery: Latencies,
+    median_turns_per_sec: Option<f64>,
+    successes: usize,
+    peak_connections: u64,
+    peers_completed_before_target: usize,
+}
+
+impl ParallelRow {
+    fn aggregate(runs: &[&Trial]) -> Option<Self> {
+        runs.first()?.parallel.as_ref()?;
+        let groups = || runs.iter().filter_map(|t| t.parallel.as_ref());
+        Some(Self {
+            first_text: Latencies::from(
+                runs.iter()
+                    .flat_map(|r| r.samples.iter().map(|s| s.first_text_ms)),
+            ),
+            peer_first_text: Latencies::from(
+                groups().flat_map(|g| g.peer_first_text_ms.iter().copied()),
+            ),
+            setup: Latencies::from(groups().map(|g| g.setup_ms)),
+            wave: Latencies::from(groups().flat_map(|g| g.waves.iter().map(|w| w.elapsed_ms))),
+            interrupt: Latencies::from(
+                groups().filter_map(|g| g.cancellation.as_ref().map(|c| c.interrupt_ms)),
+            ),
+            recovery: Latencies::from(
+                groups().filter_map(|g| g.recovery.as_ref().map(|r| r.first_text_ms)),
+            ),
+            median_turns_per_sec: median_of(groups().map(|g| {
+                let elapsed: f64 = g.waves.iter().map(|w| w.elapsed_ms).sum();
+                let turns: usize = g.waves.iter().map(|w| w.completed).sum();
+                (elapsed > 0.).then_some(turns as f64 * 1000. / elapsed)
+            })),
+            successes: runs.iter().map(|r| r.samples.len()).sum(),
+            peak_connections: runs
+                .iter()
+                .filter_map(|r| r.replay["max_connections"].as_u64())
+                .max()
+                .unwrap_or_default(),
+            peers_completed_before_target: groups().map(|g| g.peers_completed_before_target).sum(),
+        })
+    }
+}
+
 fn median_of(iter: impl Iterator<Item = Option<f64>>) -> Option<f64> {
     let mut values = iter.collect::<Option<Vec<_>>>()?;
     values.sort_by(f64::total_cmp);
@@ -76,6 +126,8 @@ struct Row {
     case_id: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     idle: Option<IdleRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parallel: Option<ParallelRow>,
     strategy: Strategy,
     trials: usize,
     initial_first_text: Latencies,
@@ -85,7 +137,7 @@ struct Row {
     resume_thread: Latencies,
     completed: Latencies,
     release: Latencies,
-    mean_service_ms_per_turn: f64,
+    mean_service_ms_per_turn: Option<f64>,
     starts_per_trial: usize,
     max_servers: usize,
     median_max_sampled_mib: Option<f64>,
@@ -136,6 +188,7 @@ impl Row {
         Self {
             case_id: runs[0].case_id,
             idle,
+            parallel: ParallelRow::aggregate(&runs),
             strategy,
             trials: runs.len(),
             initial_first_text: Latencies::from(
@@ -157,9 +210,14 @@ impl Row {
             ),
             completed: Latencies::from(samples().map(|s| s.turn_complete_ms)),
             release: Latencies::from(samples().map(|s| s.release_ms)),
-            mean_service_ms_per_turn: service_ms / samples().count() as f64,
-            starts_per_trial: samples().filter(|s| s.server_start_ms.is_some()).count()
-                / runs.len(),
+            mean_service_ms_per_turn: runs[0]
+                .parallel
+                .is_none()
+                .then(|| service_ms / samples().count() as f64),
+            starts_per_trial: runs[0].parallel.as_ref().map_or_else(
+                || samples().filter(|s| s.server_start_ms.is_some()).count() / runs.len(),
+                |p| p.starts,
+            ),
             max_servers: samples().map(|s| s.servers).max().unwrap_or_default(),
             median_max_sampled_mib: max_memory,
             median_retained_mib: retained,
@@ -179,7 +237,21 @@ fn show(summary: &Summary) {
             if let Some(plan) = summary.plans.iter().find(|p| p.case_id == row.case_id) {
                 println!("\nCase {} · {}", plan.case_id, plan.label());
             }
-            if row.idle.is_some() {
+            if row.parallel.is_some() {
+                println!(
+                    "{:<15} {:>8} {:>8} {:>8} {:>8} {:>8} {:>7} {:>8} {:>9} {:>9}",
+                    "Strategy",
+                    "Turns/s",
+                    "Text",
+                    "p95",
+                    "Peers",
+                    "Ahead",
+                    "Peak",
+                    "Cancel",
+                    "Recover",
+                    "Max MiB"
+                );
+            } else if row.idle.is_some() {
                 println!(
                     "{:<21} {:>9} {:>9} {:>9} {:>10} {:>10} {:>8} {:>8} {:>8}",
                     "Strategy",
@@ -207,6 +279,25 @@ fn show(summary: &Summary) {
                 );
             }
         }
+        if let Some(p) = &row.parallel {
+            println!(
+                "{:<15} {:>8} {:>8} {:>8} {:>8} {:>8} {:>7} {:>8} {:>9} {:>9}",
+                row.strategy.name(),
+                cell(p.median_turns_per_sec),
+                cell(p.first_text.median_ms),
+                cell(p.first_text.p95_ms),
+                cell(p.peer_first_text.median_ms),
+                format!(
+                    "{}/{}",
+                    p.peers_completed_before_target, p.peer_first_text.n
+                ),
+                p.peak_connections,
+                cell(p.interrupt.median_ms),
+                cell(p.recovery.median_ms),
+                cell(row.median_max_sampled_mib)
+            );
+            continue;
+        }
         if let Some(i) = &row.idle {
             println!(
                 "{:<21} {:>9} {:>9} {:>9} {:>10} {:>10} {:>8} {:>8} {:>8}",
@@ -223,19 +314,28 @@ fn show(summary: &Summary) {
             continue;
         }
         println!(
-            "{:<15} {:>9} {:>10} {:>9} {:>11.1} {:>7} {:>6} {:>10} {:>10}",
+            "{:<15} {:>9} {:>10} {:>9} {:>11} {:>7} {:>6} {:>10} {:>10}",
             row.strategy.name(),
             cell(row.initial_first_text.median_ms),
             cell(row.follow_up_first_text.median_ms),
             cell(row.follow_up_first_text.p95_ms),
-            row.mean_service_ms_per_turn,
+            cell(row.mean_service_ms_per_turn),
             row.starts_per_trial,
             row.max_servers,
             cell(row.median_max_sampled_mib),
             cell(row.median_retained_mib)
         );
     }
-    if summary.strategies.first().is_some_and(|s| s.idle.is_some()) {
+    if summary
+        .strategies
+        .first()
+        .is_some_and(|s| s.parallel.is_some())
+    {
+        println!(
+            "\nText and Peers are median ms to first text. Ahead counts peers finishing before session 1."
+        );
+        println!("Peak counts overlapping replay connections. Cancel and Recover show median ms.");
+    } else if summary.strategies.first().is_some_and(|s| s.idle.is_some()) {
         println!(
             "\nFirst and Return are median ms to first text for the first and all post-idle prompts."
         );
@@ -296,6 +396,7 @@ impl Output {
             "build": if cfg!(debug_assertions) { "debug" } else { "release" },
             "model": crate::environment::MODEL,
             "harness": "codex",
+            "shell_snapshot": false,
             "plans": plans,
             "plan": (plans.len() == 1).then(|| &plans[0]),
         });

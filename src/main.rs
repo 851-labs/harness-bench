@@ -1,4 +1,5 @@
 mod cli;
+mod concurrency;
 mod environment;
 mod idle;
 mod memory;

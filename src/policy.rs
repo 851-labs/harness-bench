@@ -45,6 +45,12 @@ impl Strategy {
         Self::Lru,
         Self::BoundedPool,
     ];
+    pub const CONCURRENT: [Self; 4] = [
+        Self::Shared,
+        Self::BoundedPool,
+        Self::PerWorkspace,
+        Self::PerSession,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {

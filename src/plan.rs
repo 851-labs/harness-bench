@@ -13,6 +13,7 @@ pub enum Suite {
     #[default]
     Lifecycle,
     Idle,
+    Concurrency,
 }
 
 impl Suite {
@@ -20,8 +21,23 @@ impl Suite {
         match self {
             Self::Lifecycle => &Strategy::LIFECYCLE,
             Self::Idle => &Strategy::IDLE,
+            Self::Concurrency => &Strategy::CONCURRENT,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Scenario {
+    #[default]
+    Steady,
+    HeadOfLine,
+    Cancel,
+    Crash,
+}
+
+impl Scenario {
+    pub const CONCURRENCY: [Self; 4] = [Self::Steady, Self::HeadOfLine, Self::Cancel, Self::Crash];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +75,14 @@ pub struct Plan {
     pub sample_ms: u64,
     pub pool_size: usize,
     pub lru_size: usize,
+    #[serde(default)]
+    pub scenario: Scenario,
+    #[serde(default)]
+    pub concurrency: usize,
+    #[serde(default)]
+    pub first_token_ms: u64,
+    #[serde(default)]
+    pub straggler_ms: u64,
 }
 
 impl Plan {
@@ -72,6 +96,32 @@ impl Plan {
                 self.turns >= 2,
                 "idle requires at least two turns per session"
             );
+        }
+        if self.suite == Suite::Concurrency {
+            ensure!(
+                self.scenario != Scenario::Cancel || self.turns > 1 || self.sessions > 1,
+                "cancellation requires another turn or session to measure"
+            );
+            ensure!(
+                Scenario::CONCURRENCY.contains(&self.scenario),
+                "invalid concurrency scenario"
+            );
+            ensure!(
+                self.concurrency <= self.sessions,
+                "--concurrency cannot exceed --sessions"
+            );
+            if self.scenario == Scenario::Crash {
+                ensure!(
+                    self.turns >= 2,
+                    "crash requires a completed turn before recovery"
+                );
+            }
+            if self.scenario == Scenario::HeadOfLine {
+                ensure!(
+                    self.concurrency >= 2 && self.straggler_ms > 0,
+                    "head-of-line needs at least two concurrent turns and a positive --straggler-ms"
+                );
+            }
         }
         Ok(())
     }
@@ -101,6 +151,12 @@ impl Plan {
             label.push_str(&format!(
                 " gap={}ms threshold={}ms pool={} lru={}",
                 self.idle_ms, self.idle_after_ms, self.pool_size, self.lru_size
+            ));
+        }
+        if self.suite == Suite::Concurrency {
+            label.push_str(&format!(
+                " {:?} width={} pool={} delay={}ms",
+                self.scenario, self.concurrency, self.pool_size, self.first_token_ms
             ));
         }
         label

@@ -2,7 +2,7 @@
 
 Compare how a coding agent uses time and memory when you change the lifetime of its processes and conversations.
 
-Version 0.2 runs the **real Codex CLI** against a local Responses API server built into the benchmark. Each trial gets empty workspaces and a temporary Codex home. The server checks the conversation history and streams a predictable reply. You can measure launch, resume and teardown without a model API key, a ChatGPT login or a live model.
+Version 0.3 runs the **real Codex CLI** against a local Responses API server built into the benchmark. Each trial gets empty workspaces and a temporary Codex home. The server checks the conversation history and streams a predictable reply. You can measure launch, resume and teardown without a model API key, a ChatGPT login or a live model.
 
 ## Quick start
 
@@ -35,6 +35,14 @@ harness-bench run --suite idle --sweep --dry-run
 ```
 
 The [idle suite](docs/idle.md) measures CPU, MiB-seconds and restoration after a pause. The full sweep schedules over six hours of idle time. Use `--dry-run` to inspect it first. The `--history` option sets the initial context for each session. Short adds no padding, medium adds 16 KiB of generated source text and long adds 128 KiB. The replay server checks that the original context survives every resume.
+
+## Concurrent sessions
+
+```sh
+harness-bench run --suite concurrency --sessions 8 --concurrency 4,8 --strategy shared,bounded-pool
+```
+
+The [concurrency suite](docs/concurrency.md) runs simultaneous turns, checks whether a slow turn delays its peers, interrupts a stream and recovers from a deliberately terminated benchmark-owned child. Select `--scenario steady` for a throughput-only run.
 
 ## What changes between lifecycle trials?
 

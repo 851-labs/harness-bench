@@ -1,5 +1,4 @@
-//! The runner serializes prompts for every policy. Changing the policy changes
-//! only which process owns a thread and what we release after each turn.
+//! Serialized suites and the shared per-trial record format.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -38,6 +37,8 @@ pub struct Sample {
     pub evicted_session: Option<usize>,
     pub after_idle: bool,
     pub blocked_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wave: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -48,6 +49,8 @@ pub struct Trial {
     pub replay: serde_json::Value,
     pub shutdown_ms: f64,
     pub idle: Option<Idle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel: Option<crate::concurrency::Parallel>,
     #[serde(skip)]
     pub samples: Vec<Sample>,
 }
@@ -165,6 +168,7 @@ impl Runner<'_> {
             evicted_session,
             after_idle: self.plan.suite == Suite::Idle && turn == self.plan.turns,
             blocked_ms,
+            wave: None,
             repeat: self.repeat,
             strategy: self.strategy,
             session,
@@ -259,6 +263,9 @@ impl Runner<'_> {
 }
 
 pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) -> Result<Trial> {
+    if plan.suite == Suite::Concurrency {
+        return crate::concurrency::run(plan, repeat, strategy, binary).await;
+    }
     let replay = Replay::with_history(plan.sessions, plan.turns, plan.history.bytes())
         .context("starting local replay server")?;
     let mut runner = Runner {
@@ -307,6 +314,7 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
     let shutdown_ms = ms(start.elapsed());
     let stats = replay.finish().context("validating replay")?;
     Ok(Trial {
+        parallel: None,
         case_id: plan.case_id,
         idle,
         repeat,

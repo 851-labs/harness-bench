@@ -107,7 +107,7 @@ fn real_codex_policies_round_trip() {
         String::from_utf8_lossy(&result.stderr)
     );
     let manifest = json(&dir.join("manifest.json"));
-    assert_eq!(manifest["replay"], "rust-responses-v1");
+    assert_eq!(manifest["replay"], harness_bench_replay::ENGINE);
     assert!(manifest.get("bun").is_none());
     let trials = lines(&dir.join("trials.jsonl"));
     let samples = lines(&dir.join("samples.jsonl"));
@@ -347,4 +347,91 @@ fn idle_policies_preserve_history_and_obey_capacity_and_threshold() {
             assert_eq!(rows[5]["evicted_session"], 3);
         }
     }
+}
+
+#[test]
+#[ignore = "requires Codex CLI on PATH"]
+fn concurrent_waves_route_text_and_recover_only_the_failed_server() {
+    let tmp = Scratch::new().unwrap();
+    let dir = tmp.path().join("concurrency");
+    let summary = live(
+        &dir,
+        &[
+            "--suite",
+            "concurrency",
+            "--sessions",
+            "3",
+            "--turns",
+            "2",
+            "--concurrency",
+            "2",
+            "--strategy",
+            "shared,bounded-pool",
+            "--first-token-ms",
+            "50",
+            "--straggler-ms",
+            "150",
+        ],
+    );
+    let trials = lines(&dir.join("trials.jsonl"));
+    let samples = lines(&dir.join("samples.jsonl"));
+    assert_eq!(trials.len(), 8);
+    assert_eq!(samples.len(), 46);
+    let mut overlapped = false;
+    for (trial, row) in trials.iter().zip(summary["strategies"].as_array().unwrap()) {
+        let case_id = trial["case_id"].as_u64().unwrap() as usize;
+        let mode = summary["plans"][case_id - 1]["scenario"].as_str().unwrap();
+        let pooled = trial["strategy"] == "bounded-pool";
+        let p = &trial["parallel"];
+        let rows: Vec<_> = samples
+            .iter()
+            .filter(|s| s["case_id"] == trial["case_id"] && s["strategy"] == trial["strategy"])
+            .collect();
+        assert_eq!(p["waves"].as_array().unwrap().len(), 4);
+        assert_eq!(p["waves"][3]["sessions"], serde_json::json!([3]));
+        assert_eq!(rows.len(), if mode == "cancel" { 5 } else { 6 });
+        assert_eq!(
+            trial["replay"]["requests"],
+            if mode == "crash" { 7 } else { 6 }
+        );
+        assert!(row["mean_service_ms_per_turn"].is_null());
+        assert_eq!(row["parallel"]["successes"], rows.len());
+        assert_eq!(row["parallel"]["peer_first_text"]["n"], 1);
+        overlapped |= trial["replay"]["max_connections"].as_u64().unwrap() > 1;
+        for session in 1..=3 {
+            let before = rows
+                .iter()
+                .find(|s| s["turn"] == 1 && s["session"] == session)
+                .unwrap();
+            let after = rows
+                .iter()
+                .find(|s| s["turn"] == 2 && s["session"] == session);
+            if mode == "cancel" && session == 1 {
+                assert!(after.is_none());
+                assert!(p["cancellation"]["interrupt_ms"].is_number());
+                continue;
+            }
+            let moved = mode == "crash" && (!pooled || session != 2);
+            assert_eq!(before["pid"] != after.unwrap()["pid"], moved);
+        }
+        if mode == "crash" {
+            assert_eq!(
+                p["recovery"]["unaffected_sessions"],
+                if pooled { 1 } else { 0 }
+            );
+            assert_eq!(
+                p["recovery"]["restored_sessions"].as_array().unwrap().len(),
+                if pooled { 2 } else { 3 }
+            );
+            assert!(p["recovery"]["first_text_ms"].as_f64().unwrap() > 0.);
+        }
+        if mode == "head-of-line" {
+            let slow = rows
+                .iter()
+                .find(|s| s["turn"] == 2 && s["session"] == 1)
+                .unwrap();
+            assert!(slow["first_text_ms"].as_f64().unwrap() >= 200.);
+        }
+    }
+    assert!(overlapped);
 }

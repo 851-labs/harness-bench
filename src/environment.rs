@@ -45,6 +45,7 @@ stream_max_retries = 0
 plugins = false
 apps = false
 remote_plugin = false
+shell_snapshot = false
 
 [analytics]
 enabled = false

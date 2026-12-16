@@ -1,6 +1,6 @@
 [package]
 name = "harness-bench-codex"
-description = "A single-flight client for the Codex app-server stdio protocol"
+description = "A multiplexed client for the Codex app-server stdio protocol"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

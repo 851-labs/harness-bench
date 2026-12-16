@@ -1,7 +1,9 @@
 //! Thin stdio client for Codex app-server. The caller supplies a configured
 //! command and controls the process, thread and timeout policies independently.
 
+mod batch;
 mod wire;
+pub use batch::{Outcome, Turn};
 
 use std::path::Path;
 use std::process::Stdio;
@@ -136,6 +138,16 @@ struct StreamedReply {
 
 impl StreamedReply {
     fn push(&mut self, frame: Frame, thread: &str, turn: &str) -> Result<Option<Reply>> {
+        self.push_for(frame, thread, turn, "completed")
+    }
+
+    fn push_for(
+        &mut self,
+        frame: Frame,
+        thread: &str,
+        turn: &str,
+        status: &str,
+    ) -> Result<Option<Reply>> {
         let params = &frame.body["params"];
         match frame.body["method"].as_str() {
             Some("item/agentMessage/delta") => {
@@ -156,7 +168,7 @@ impl StreamedReply {
                     "completion arrived for a different thread or turn"
                 );
                 ensure!(
-                    done["status"] == "completed",
+                    done["status"] == status,
                     "Codex turn did not complete: {} {}",
                     done["status"],
                     done["error"]

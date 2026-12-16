@@ -1,10 +1,10 @@
 //! A deliberately small loopback endpoint. Codex sends one length-delimited
-//! POST per turn. Closing after the event stream keeps serial clients from
-//! holding the listener open between turns.
+//! POST per request. Each event stream gets an independent connection.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -59,31 +59,103 @@ fn request(mut reader: impl BufRead) -> io::Result<Value> {
     Ok(serde_json::from_slice(&body)?)
 }
 
+#[derive(Default)]
+pub struct Response {
+    pub data: String,
+    pub first_ms: u64,
+    pub chunk_ms: u64,
+    pub hold: bool,
+}
+
+// A failed trial or Ctrl-C must not wait for a long synthetic delay.
+fn pause(ms: u64, stop: &AtomicBool) -> io::Result<()> {
+    let end = Instant::now() + Duration::from_millis(ms);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if stop.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "replay shut down during delay",
+            ));
+        }
+        std::thread::sleep(left.min(Duration::from_millis(10)));
+    }
+    Ok(())
+}
+
+fn wait_for_close(socket: &TcpStream, stop: &AtomicBool) -> io::Result<()> {
+    socket.set_read_timeout(Some(Duration::from_millis(25)))?;
+    while !stop.load(Ordering::Acquire) {
+        match socket.peek(&mut [0u8]) {
+            Ok(0) => break,
+            Ok(_) => return Err(invalid("unexpected data during held stream")),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                continue;
+            }
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 pub fn serve(
     mut socket: TcpStream,
-    respond: impl FnOnce(&Value) -> Option<String>,
+    stop: &AtomicBool,
+    respond: impl FnOnce(&Value) -> Option<Response>,
 ) -> io::Result<()> {
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
-    let reply = request(BufReader::new(&socket)).and_then(|body| {
+    socket.set_nodelay(true)?;
+    let result = request(BufReader::new(&socket)).and_then(|body| {
         respond(&body).ok_or_else(|| invalid("unexpected replay request or thread history"))
     });
-    let (status, kind, data) = match reply.as_deref() {
-        Ok(sse) => ("200 OK", "text/event-stream", sse),
-        Err(_) => (
-            "400 Bad Request",
-            "application/json",
-            r#"{"error":{"message":"Invalid replay request or unexpected thread history"}}"#,
-        ),
+    let response = match result {
+        Ok(reply) => reply,
+        Err(error) => {
+            let body =
+                r#"{"error":{"message":"Invalid replay request or unexpected thread history"}}"#;
+            let _ = write!(
+                socket,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            return Err(error);
+        }
     };
-    write!(
-        socket,
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
-        data.len()
-    )?;
-    reply.map(|_| ())
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        response.data.len()
+    );
+    socket.write_all(header.as_bytes())?;
+    if response.first_ms == 0 && response.chunk_ms == 0 && !response.hold {
+        return socket.write_all(response.data.as_bytes());
+    }
+    let mut first = true;
+    for event in response.data.split_inclusive("\n\n") {
+        let delta = event.starts_with("event: response.output_text.delta\n");
+        if delta {
+            pause(
+                if first {
+                    response.first_ms
+                } else {
+                    response.chunk_ms
+                },
+                stop,
+            )?;
+            first = false;
+        }
+        socket.write_all(event.as_bytes())?;
+        if delta && response.hold {
+            return wait_for_close(&socket, stop);
+        }
+    }
+    Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

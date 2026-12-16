@@ -1,5 +1,5 @@
-//! A loopback-only Responses API server. Each trial owns one listener and
-//! one worker thread. There is no subprocess or fixture directory.
+//! Local Responses API replay. Counters are shared across connections. Socket
+//! reads, transcript parsing, pacing and writes never hold the counter lock.
 
 mod http;
 mod protocol;
@@ -8,55 +8,182 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use http::Response;
 pub use protocol::{answer, input, prompt};
 use serde_json::{Value, json};
 
-pub const ENGINE: &str = "rust-responses-v1";
+pub const ENGINE: &str = "rust-responses-v2";
+pub const PROBE: &str = "harness-bench:isolated-probe";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scenario {
+    #[default]
+    Normal,
+    Straggler(u64),
+    Cancel,
+    Crash,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Config {
+    pub sessions: usize,
+    pub turns: usize,
+    pub history_bytes: usize,
+    pub concurrency: usize,
+    pub first_token_ms: u64,
+    pub chunk_ms: u64,
+    pub scenario: Scenario,
+}
+
+#[derive(Default)]
+struct Counters {
+    counts: BTreeMap<String, usize>,
+    probes: usize,
+}
 
 struct Script {
-    sessions: usize,
-    turns: usize,
-    history_bytes: usize,
-    counts: BTreeMap<String, usize>,
+    config: Config,
+    counters: Mutex<Counters>,
+    active: AtomicUsize,
+    peak: AtomicUsize,
 }
 
 impl Script {
-    fn respond(&mut self, body: &Value) -> Option<String> {
+    fn new(config: Config) -> Self {
+        Self {
+            config,
+            counters: Mutex::default(),
+            active: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        }
+    }
+
+    fn respond(&self, body: &Value) -> Option<Response> {
         let model = body["model"].as_str()?;
-        let (session, turn) = protocol::identify(body, self.history_bytes)?;
-        if session > self.sessions || turn > self.turns {
+        let config = self.config;
+        let scenario = config.scenario;
+        let probe = body["stream"] == true
+            && body["input"].as_array()?.last()?["content"][0]["text"] == PROBE;
+        if probe {
+            if scenario != Scenario::Crash {
+                return None;
+            }
+            let mut counters = self.counters.lock().ok()?;
+            if counters.probes > 0 {
+                return None;
+            }
+            counters.probes += 1;
+            return Some(Response {
+                data: protocol::stream(model, 0, 1),
+                hold: true,
+                ..Default::default()
+            });
+        }
+        let (session, turn) = protocol::identify(body, config.history_bytes)?;
+        if session > config.sessions || turn > config.turns {
             return None;
         }
-        let count = self.counts.entry(prompt(session)).or_default();
-        if turn != *count + 1 {
-            return None;
+        {
+            let mut counters = self.counters.lock().ok()?;
+            let count = counters.counts.entry(prompt(session)).or_default();
+            if turn != *count + 1 {
+                return None;
+            }
+            *count = turn;
         }
-        *count = turn;
-        Some(protocol::stream(model, session, turn))
+        let target = session == 1 && turn == config.turns;
+        let extra = match scenario {
+            Scenario::Straggler(ms) if target => ms,
+            _ => 0,
+        };
+        Some(Response {
+            data: protocol::stream(model, session, turn),
+            first_ms: config.first_token_ms + extra,
+            chunk_ms: config.chunk_ms,
+            hold: target && scenario == Scenario::Cancel,
+        })
+    }
+
+    fn serve(&self, socket: TcpStream, stop: &AtomicBool) -> io::Result<()> {
+        let n = self.active.fetch_add(1, Ordering::AcqRel) + 1;
+        self.peak.fetch_max(n, Ordering::AcqRel);
+        let result = http::serve(socket, stop, |body| self.respond(body));
+        self.active.fetch_sub(1, Ordering::AcqRel);
+        result
     }
 
     fn verify(self) -> io::Result<Value> {
-        if self.counts.len() != self.sessions || self.counts.values().any(|&n| n != self.turns) {
+        let c = self
+            .counters
+            .into_inner()
+            .map_err(|_| io::Error::other("replay worker failed"))?;
+        if c.counts.len() != self.config.sessions
+            || c.counts.values().any(|&n| n != self.config.turns)
+            || c.probes != usize::from(self.config.scenario == Scenario::Crash)
+        {
             return Err(io::Error::other(format!(
-                "incomplete replay: expected {} sessions × {} turns, got {:?}",
-                self.sessions, self.turns, self.counts
+                "incomplete replay: expected {} sessions × {} turns, got {:?} and {} probe(s)",
+                self.config.sessions, self.config.turns, c.counts, c.probes
             )));
         }
-        // Preserve the original trial record. Unknowns abort the trial, and
-        // the text-only workload never needs a fixture path rewritten.
         Ok(json!({
-            "requests": self.counts.values().sum::<usize>(),
-            "by_session": self.counts,
+            "requests": c.counts.values().sum::<usize>() + c.probes,
+            "by_session": c.counts,
+            "probes":c.probes,
+            "max_connections":self.peak.into_inner(),
             "unknown": 0,
             "rewrite_misses": 0
         }))
     }
+}
+
+fn listen(listener: TcpListener, script: &Script, stop: &AtomicBool) -> io::Result<()> {
+    thread::scope(|scope| {
+        let mut workers: Vec<thread::ScopedJoinHandle<'_, io::Result<()>>> = Vec::new();
+        let join = |worker: thread::ScopedJoinHandle<'_, io::Result<()>>| {
+            worker
+                .join()
+                .map_err(|_| io::Error::other("replay connection panicked"))?
+        };
+        for incoming in listener.incoming() {
+            let socket = incoming?;
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            if script.config.concurrency <= 1 && script.config.scenario == Scenario::Normal {
+                script.serve(socket, stop)?;
+                continue;
+            }
+            let mut i = 0;
+            while i < workers.len() {
+                if workers[i].is_finished() {
+                    join(workers.swap_remove(i))?;
+                } else {
+                    i += 1;
+                }
+            }
+            // Allow a held cancellation probe and an outgoing connection
+            // finishing its last write to overlap the next wave.
+            if workers.len() >= script.config.concurrency + 2 {
+                return Err(io::Error::other("too many simultaneous replay connections"));
+            }
+            workers.push(
+                thread::Builder::new()
+                    .name("replay-connection".into())
+                    .spawn_scoped(scope, move || script.serve(socket, stop))?,
+            );
+        }
+        for worker in workers {
+            join(worker)?;
+        }
+        Ok(())
+    })
 }
 
 pub struct Replay {
@@ -71,7 +198,17 @@ impl Replay {
     }
 
     pub fn with_history(sessions: usize, turns: usize, history_bytes: usize) -> io::Result<Self> {
-        if sessions == 0 || turns == 0 {
+        Self::configured(Config {
+            sessions,
+            turns,
+            history_bytes,
+            concurrency: 1,
+            ..Default::default()
+        })
+    }
+
+    pub fn configured(config: Config) -> io::Result<Self> {
+        if config.sessions == 0 || config.turns == 0 || config.concurrency == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "empty replay workload",
@@ -84,19 +221,8 @@ impl Replay {
         let worker = thread::Builder::new()
             .name("replay".to_owned())
             .spawn(move || {
-                let mut script = Script {
-                    sessions,
-                    turns,
-                    history_bytes,
-                    counts: BTreeMap::new(),
-                };
-                for incoming in listener.incoming() {
-                    let socket = incoming?;
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    http::serve(socket, |body| script.respond(body))?;
-                }
+                let script = Script::new(config);
+                listen(listener, &script, &stop)?;
                 Ok(script)
             })?;
         Ok(Self {
@@ -143,12 +269,11 @@ mod tests {
 
     #[test]
     fn missing_sessions_and_duplicate_turns_are_rejected() {
-        let mut script = Script {
+        let script = Script::new(Config {
             sessions: 2,
             turns: 1,
-            history_bytes: 0,
-            counts: BTreeMap::new(),
-        };
+            ..Default::default()
+        });
         let data = json!({"model":"test","stream":true,"input":[
             {"role":"user","content":[{"text":prompt(1)}]}
         ]});
@@ -157,7 +282,7 @@ mod tests {
         assert!(script.verify().is_err());
     }
 
-    fn post(replay: &Replay, session: usize) -> String {
+    fn send_prompt(replay: &Replay, session: usize) -> TcpStream {
         let mut conn = TcpStream::connect(replay.address).unwrap();
         conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = json!({"stream":true,"model":"test","input":[
@@ -170,9 +295,37 @@ mod tests {
             body.len()
         )
         .unwrap();
+        conn
+    }
+
+    fn post(replay: &Replay, session: usize) -> String {
+        let mut conn = send_prompt(replay, session);
         let mut data = String::new();
         conn.read_to_string(&mut data).unwrap();
         data
+    }
+
+    #[test]
+    fn held_stream_does_not_block_other_connections() {
+        let replay = Replay::configured(Config {
+            sessions: 2,
+            turns: 1,
+            concurrency: 2,
+            scenario: Scenario::Cancel,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut held = send_prompt(&replay, 1);
+        let mut response = String::new();
+        while !response.contains("response.output_text.delta") {
+            let mut buf = [0; 2048];
+            let n = held.read(&mut buf).unwrap();
+            assert_ne!(n, 0);
+            response.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+        }
+        assert!(post(&replay, 2).contains("response.completed"));
+        drop(held);
+        assert_eq!(replay.finish().unwrap()["max_connections"], 2);
     }
 
     #[test]

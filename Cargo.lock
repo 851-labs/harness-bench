@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "harness-bench"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "harness-bench-codex",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "harness-bench-codex"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "harness-bench-replay"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]

@@ -1,5 +1,5 @@
-//! The benchmark deliberately runs one RPC at a time. A turn can start streaming
-//! before the response to turn/start, so timestamp and save those events here.
+//! Pipeline independent RPCs on a single app-server. Drain stdout while writing
+//! so large concurrent prompts and early streaming events cannot deadlock.
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -48,9 +48,9 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
         self.send(json!({"method":"initialized"})).await
     }
 
-    async fn read(&mut self) -> Result<Frame> {
+    async fn read(reader: &mut BufReader<R>) -> Result<Frame> {
         let mut line = Vec::new();
-        let count = (&mut self.reader)
+        let count = reader
             .take(FRAME_LIMIT)
             .read_until(b'\n', &mut line)
             .await?;
@@ -73,45 +73,74 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
     }
 
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(json!({"id":id,"method":method,"params":params}))
-            .await?;
-        loop {
-            let frame = self
-                .read()
-                .await
-                .with_context(|| format!("waiting for {method}"))?;
-            if let Some(name) = frame.body["method"].as_str() {
-                if matches!(
-                    name,
-                    "item/agentMessage/delta" | "turn/completed" | "thread/closed" | "error"
-                ) {
-                    self.pending.push_back(frame);
-                }
-                continue;
-            }
-            ensure!(
-                frame.body["id"] == id,
-                "unexpected RPC id while waiting for {method}"
-            );
-            if let Some(error) = frame.body.get("error") {
-                bail!("Codex {method} failed: {error}");
-            }
-            let mut body = frame.body;
-            ensure!(
-                body.get("result").is_some(),
-                "missing RPC result for {method}"
-            );
-            return Ok(body["result"].take());
+        Ok(self.pipeline(method, vec![params]).await?.pop().unwrap())
+    }
+
+    /// Return acknowledgements in submission order, even if the server
+    /// interleaves replies and notifications across threads.
+    pub async fn pipeline(&mut self, method: &str, params: Vec<Value>) -> Result<Vec<Value>> {
+        let first = self.next_id;
+        let n = params.len();
+        let mut bytes = Vec::new();
+        for payload in params {
+            let id = self.next_id;
+            self.next_id += 1;
+            serde_json::to_writer(
+                &mut bytes,
+                &json!({"id":id, "method":method,"params":payload}),
+            )?;
+            bytes.push(b'\n');
         }
+        let send = async {
+            self.writer.write_all(&bytes).await?;
+            self.writer.flush().await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let receive = async {
+            let mut results = vec![None; n];
+            let mut remaining = n;
+            while remaining > 0 {
+                let frame = Self::read(&mut self.reader)
+                    .await
+                    .with_context(|| format!("waiting for {method}"))?;
+                if let Some(name) = frame.body["method"].as_str() {
+                    if matches!(
+                        name,
+                        "item/agentMessage/delta" | "turn/completed" | "thread/closed" | "error"
+                    ) {
+                        self.pending.push_back(frame);
+                    }
+                    continue;
+                }
+                let mut body = frame.body;
+                let slot = body["id"]
+                    .as_u64()
+                    .and_then(|id| id.checked_sub(first))
+                    .and_then(|idx| usize::try_from(idx).ok())
+                    .and_then(|idx| results.get_mut(idx))
+                    .with_context(|| format!("unexpected RPC id while waiting for {method}"))?;
+                ensure!(slot.is_none(), "duplicate {method} acknowledgement");
+                if let Some(error) = body.get("error") {
+                    bail!("Codex {method} failed: {error}");
+                }
+                ensure!(
+                    body.get("result").is_some(),
+                    "missing RPC result for {method}"
+                );
+                *slot = Some(body["result"].take());
+                remaining -= 1;
+            }
+            Ok::<Vec<Value>, anyhow::Error>(results.into_iter().flatten().collect())
+        };
+        let (_, result) = tokio::try_join!(send, receive)?;
+        Ok(result)
     }
 
     pub async fn next(&mut self) -> Result<Frame> {
         if let Some(frame) = self.pending.pop_front() {
             return Ok(frame);
         }
-        let frame = self.read().await?;
+        let frame = Self::read(&mut self.reader).await?;
         ensure!(frame.body["method"].is_string(), "unexpected RPC response");
         Ok(frame)
     }
@@ -126,6 +155,21 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pipelines_out_of_order_and_rejects_duplicate_ids() {
+        let data = b"{\"id\":2,\"result\":42}\n{\"method\":\"turn/completed\"}\n{\"id\":1,\"result\":12}\n";
+        let mut wire = Wire::new(&data[..], Vec::new());
+        let params = vec![json!({}), json!({})];
+        assert_eq!(
+            wire.pipeline("turn/start", params.clone()).await.unwrap(),
+            vec![json!(12), json!(42)]
+        );
+        assert_eq!(wire.next().await.unwrap().body["method"], "turn/completed");
+        let data = b"{\"id\":1,\"result\":42}\n{\"id\":1,\"result\":12}\n";
+        let mut duplicate = Wire::new(&data[..], Vec::new());
+        assert!(duplicate.pipeline("turn/start", params).await.is_err());
+    }
 
     #[tokio::test]
     async fn preserves_early_events_across_the_rpc_reply() {
