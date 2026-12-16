@@ -7,23 +7,22 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use tempfile::TempDir;
 use tokio::process::Command;
 use tokio::time::timeout;
+
+use crate::scratch::Scratch;
 
 pub const PROVIDER: &str = "harness_bench";
 pub const MODEL: &str = "gpt-5.4";
 
 pub struct TrialEnv {
-    home: TempDir,
+    home: Scratch,
     pub workspaces: Vec<PathBuf>,
 }
 
 impl TrialEnv {
     pub fn new(base_url: &str, workspaces: usize) -> Result<Self> {
-        let home = tempfile::Builder::new()
-            .prefix("harness-bench-")
-            .tempdir()?;
+        let home = Scratch::new().context("creating temporary trial home")?;
         let state = home.path().join(".codex");
         fs::create_dir(&state)?;
         fs::write(
@@ -86,7 +85,7 @@ fn isolated(executable: &Path, home: &Path) -> Command {
 }
 
 pub async fn codex_version(executable: &Path) -> Result<String> {
-    let home = tempfile::tempdir()?;
+    let home = Scratch::new().context("creating temporary home for version check")?;
     let output = timeout(
         Duration::from_secs(10),
         isolated(executable, home.path()).arg("--version").output(),
@@ -105,4 +104,29 @@ pub async fn codex_version(executable: &Path) -> Result<String> {
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trial_homes_are_private_and_cleaned_up_independently() {
+        let url = "http://127.0.0.1:1/v1";
+        let a = TrialEnv::new(url, 2).unwrap();
+        let b = TrialEnv::new(url, 1).unwrap();
+        let first = a.home.path().to_owned();
+        assert!(first.is_absolute());
+        assert_ne!(first, b.home.path());
+        assert_ne!(a.workspaces[0], a.workspaces[1]);
+        assert!(first.join(".codex/config.toml").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(first.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+        drop(a);
+        assert!(!first.exists());
+        assert!(b.home.path().join(".codex/config.toml").is_file());
+    }
 }

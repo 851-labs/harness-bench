@@ -62,7 +62,10 @@ You can use `harness-bench report <directory>` with just the benchmark binary, i
 
 ## Development
 
+The workspace uses `serde` and `serde_json` for records and protocol messages, `tokio` for child processes, timeouts and cancellation, and `anyhow` for error context. On macOS, `libc` provides process memory measurements. Replay uses only `serde_json` and the Rust standard library. No JavaScript runtime, fixture download or separate server is needed.
+
 ```sh
+cargo tree --locked --workspace --depth 1
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
@@ -71,7 +74,7 @@ cargo test --locked --workspace -- --include-ignored
 ```
 
 - [Codex client](crates/codex/src/lib.rs) handles the stdio protocol, thread IDs and streaming.
-- [Replay](crates/replay/src/lib.rs) runs on loopback in a worker thread. It uses the Rust standard library and `serde_json`, which the Codex client already uses.
+- [Replay](crates/replay/src/lib.rs) runs on loopback in a worker thread. The [protocol](crates/replay/src/protocol.rs) checks prior turns and generates text events.
 - [Policies](src/policy.rs) decide where a thread runs and when to release it.
 - [Trials](src/trial.rs) apply each policy to the workload. [Reporting](src/report.rs) aggregates samples.
 

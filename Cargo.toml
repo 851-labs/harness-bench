@@ -12,7 +12,6 @@ publish = false
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "time"] }
 
 [package]
@@ -27,10 +26,8 @@ publish.workspace = true
 harness-bench-codex = { path = "crates/codex" }
 harness-bench-replay = { path = "crates/replay" }
 anyhow.workspace = true
-clap = { version = "4", features = ["derive"] }
 serde.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

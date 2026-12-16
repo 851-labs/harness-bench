@@ -3,18 +3,22 @@ mod environment;
 mod memory;
 mod policy;
 mod report;
+mod scratch;
 mod trial;
 
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::Parser;
-use cli::{Action, Cli, Run};
+use cli::{Action, Run};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    match Cli::parse().command {
+    match cli::parse() {
+        Action::Print(text) => {
+            println!("{text}");
+            Ok(())
+        }
         Action::Run(args) => tokio::select! {
             result = run(args) => result,
             signal = tokio::signal::ctrl_c() => {
@@ -27,7 +31,7 @@ async fn main() -> Result<()> {
 }
 
 async fn run(args: Run) -> Result<()> {
-    let plan = args.plan()?;
+    let plan = args.plan;
     let started = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_millis();

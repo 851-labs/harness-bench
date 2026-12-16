@@ -6,6 +6,10 @@ use std::process::Command;
 
 use serde_json::Value;
 
+#[path = "../src/scratch.rs"]
+mod scratch;
+use scratch::Scratch;
+
 fn bench() -> Command {
     Command::new(env!("CARGO_BIN_EXE_harness-bench"))
 }
@@ -20,6 +24,23 @@ fn lines(path: &Path) -> Vec<Value> {
         .lines()
         .map(|s| serde_json::from_str(s).unwrap())
         .collect()
+}
+
+#[test]
+fn help_and_version_are_standalone() {
+    for (args, expected) in [
+        (&["--version"][..], env!("CARGO_PKG_VERSION")),
+        (&["-h"], "harness-bench run"),
+        (&["run", "--help"], "--codex"),
+        (&["help", "run"], "--strategy"),
+        (&["report", "-h"], "harness-bench report"),
+    ] {
+        let result = bench().args(args).env_clear().output().unwrap();
+        assert!(result.status.success());
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert!(output.contains(expected));
+        assert!(!output.contains("--bun"));
+    }
 }
 
 #[test]
@@ -42,7 +63,7 @@ fn rejects_bad_plan_before_starting_processes() {
 
 #[test]
 fn missing_codex_is_actionable() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Scratch::new().unwrap();
     let result = bench()
         .args(["run", "--codex"])
         .arg(dir.path().join("missing"))
@@ -54,7 +75,7 @@ fn missing_codex_is_actionable() {
 
 #[test]
 fn refuses_partial_result_directory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Scratch::new().unwrap();
     fs::write(dir.path().join("trials.jsonl"), "").unwrap();
     let result = bench().arg("report").arg(dir.path()).output().unwrap();
     assert!(!result.status.success());
@@ -64,7 +85,7 @@ fn refuses_partial_result_directory() {
 #[test]
 #[ignore = "requires Codex CLI on PATH"]
 fn real_codex_policies_round_trip() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = Scratch::new().unwrap();
     let dir = tmp.path().join("run with spaces");
     let result = bench()
         .args([
@@ -166,8 +187,10 @@ fn real_codex_policies_round_trip() {
 #[test]
 fn a_stalled_worker_cannot_publish_a_summary() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = Scratch::new().unwrap();
     let dir = tmp.path().join("incomplete");
+    let homes = tmp.path().join("homes");
+    fs::create_dir(&homes).unwrap();
     let stub = tmp.path().join("codex");
     fs::write(
         &stub,
@@ -179,6 +202,7 @@ exec /bin/sleep 10
     .unwrap();
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
     let result = bench()
+        .env("TMPDIR", &homes)
         .args(["run", "--timeout-secs", "1", "--codex"])
         .arg(&stub)
         .arg("--output")
@@ -190,4 +214,5 @@ exec /bin/sleep 10
     assert!(dir.join("manifest.json").is_file());
     assert!(!dir.join("summary.json").exists());
     assert!(lines(&dir.join("samples.jsonl")).is_empty());
+    assert_eq!(fs::read_dir(homes).unwrap().count(), 0);
 }

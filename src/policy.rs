@@ -1,10 +1,9 @@
 //! Process placement and thread retention are independent decisions.
 //! Session and workspace numbers in the workload are one-based.
 
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Strategy {
     /// Start a fresh process for every prompt, resuming the persisted thread.
@@ -27,8 +26,22 @@ pub enum Release {
 }
 
 impl Strategy {
-    pub fn name(self) -> String {
-        self.to_possible_value().unwrap().get_name().to_owned()
+    pub const ALL: [Self; 5] = [
+        Self::PerTurn,
+        Self::PerSession,
+        Self::PerWorkspace,
+        Self::Shared,
+        Self::SharedEvict,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PerTurn => "per-turn",
+            Self::PerSession => "per-session",
+            Self::PerWorkspace => "per-workspace",
+            Self::Shared => "shared",
+            Self::SharedEvict => "shared-evict",
+        }
     }
 
     /// Servers sharing a slot can service subsequent turns in this trial.
