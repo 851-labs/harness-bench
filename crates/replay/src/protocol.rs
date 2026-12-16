@@ -25,24 +25,23 @@ pub fn identify(body: &Value) -> Option<(usize, usize)> {
     for item in body["input"].as_array()? {
         match item["role"].as_str() {
             Some("user") => {
-                for part in item["content"].as_array()? {
-                    let Some(text) = part["text"].as_str() else {
-                        continue;
-                    };
-                    // Codex includes environment context as additional user messages.
-                    let Some(suffix) = text.strip_prefix(PREFIX) else {
-                        continue;
-                    };
-                    let id = suffix.parse::<usize>().ok()?;
-                    if id == 0
-                        || text != prompt(id)
-                        || prompts != replies
-                        || *session.get_or_insert(id) != id
-                    {
-                        return None;
-                    }
-                    prompts += 1;
+                let [part] = item["content"].as_array()?.as_slice() else {
+                    return None;
+                };
+                let text = part["text"].as_str()?;
+                // Codex includes environment context as additional user messages.
+                if text.starts_with("<environment_context>") {
+                    continue;
                 }
+                let id = text.strip_prefix(PREFIX)?.parse::<usize>().ok()?;
+                if id == 0
+                    || text != prompt(id)
+                    || prompts != replies
+                    || *session.get_or_insert(id) != id
+                {
+                    return None;
+                }
+                prompts += 1;
             }
             Some("assistant") => {
                 let parts = item["content"].as_array()?;
@@ -128,6 +127,21 @@ mod tests {
         body["input"][2]["content"][0]["text"] = json!(answer(3, 2));
         assert_eq!(identify(&body), None);
         body["input"].as_array_mut().unwrap().remove(2);
+        assert_eq!(identify(&body), None);
+    }
+
+    #[test]
+    fn unrelated_text_cannot_match_a_marker_earlier_in_the_transcript() {
+        let mut body = json!({"stream":true, "input":[user(&prompt(1)), user("unrelated text")]});
+        assert_eq!(identify(&body), None);
+        body["input"].as_array_mut().unwrap().pop();
+        body["input"][0]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"text":"extra"}));
+        assert_eq!(identify(&body), None);
+        body["input"] = json!([user(&prompt(1))]);
+        body["stream"] = json!(false);
         assert_eq!(identify(&body), None);
     }
 
