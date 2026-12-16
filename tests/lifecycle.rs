@@ -1,0 +1,187 @@
+//! CLI contract tests and opt-in integration tests with real local processes.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+
+fn bench() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_agent-bench"))
+}
+
+fn json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn lines(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect()
+}
+
+#[test]
+fn rejects_bad_plan_before_starting_processes() {
+    let result = bench()
+        .args([
+            "run",
+            "--sessions",
+            "1",
+            "--workspaces",
+            "2",
+            "--codex",
+            "missing-codex",
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--workspaces cannot exceed"));
+}
+
+#[test]
+fn missing_codex_is_actionable() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = bench()
+        .args(["run", "--codex"])
+        .arg(dir.path().join("missing"))
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("install Codex"));
+}
+
+#[test]
+fn refuses_partial_result_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("trials.jsonl"), "").unwrap();
+    let result = bench().arg("report").arg(dir.path()).output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("summary.json"));
+}
+
+#[test]
+#[ignore = "requires Codex CLI and Bun on PATH"]
+fn real_codex_policies_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("run with spaces");
+    let result = bench()
+        .args([
+            "run",
+            "--sessions",
+            "3",
+            "--turns",
+            "2",
+            "--repeats",
+            "2",
+            "--output",
+        ])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let trials = lines(&dir.join("trials.jsonl"));
+    let samples = lines(&dir.join("samples.jsonl"));
+    assert_eq!(trials.len(), 10);
+    assert_eq!(samples.len(), 60);
+    assert_eq!(trials[0]["strategy"], "per-turn");
+    assert_eq!(trials[5]["strategy"], "per-session");
+    for trial in &trials {
+        assert_eq!(trial["replay"]["requests"], 6);
+        assert_eq!(trial["replay"]["unknown"], 0);
+        let rows: Vec<_> = samples
+            .iter()
+            .filter(|row| row["repeat"] == trial["repeat"] && row["strategy"] == trial["strategy"])
+            .collect();
+        assert_eq!(rows.len(), 6);
+        let (starts, loaded, reopens) = match trial["strategy"].as_str().unwrap() {
+            "per-turn" => (6, 1, true),
+            "per-session" => (3, 3, false),
+            "per-workspace" => (2, 2, false),
+            "shared" => (1, 1, false),
+            "shared-evict" => (1, 1, true),
+            other => panic!("unexpected strategy {other}"),
+        };
+        assert_eq!(
+            rows.iter()
+                .filter(|s| s["server_start_ms"].is_number())
+                .count(),
+            starts
+        );
+        assert_eq!(
+            rows.iter().filter_map(|s| s["servers"].as_u64()).max(),
+            Some(loaded)
+        );
+        for (i, sample) in rows.iter().enumerate() {
+            assert_eq!(sample["turn"], i / 3 + 1);
+            assert_eq!(sample["session"], i % 3 + 1);
+            assert_eq!(sample["workspace"], (i % 3) % 2 + 1);
+            assert_eq!(sample["thread_open_ms"].is_number(), i < 3 || reopens);
+            assert!(
+                sample["first_text_ms"].as_f64().unwrap()
+                    <= sample["turn_complete_ms"].as_f64().unwrap()
+            );
+            if trial["strategy"] == "per-turn" {
+                assert_eq!(sample["retained_bytes"], 0);
+            }
+        }
+    }
+    let summary = json(&dir.join("summary.json"));
+    let strategies = summary["strategies"].as_array().unwrap();
+    assert_eq!(strategies.len(), 5);
+    for row in strategies {
+        assert_eq!(row["follow_up_first_text"]["n"], 6);
+        assert!(row["follow_up_first_text"]["p95_ms"].is_null());
+    }
+    let report = bench()
+        .arg("report")
+        .arg(&dir)
+        .env_clear()
+        .output()
+        .unwrap();
+    assert!(report.status.success());
+    assert_eq!(result.stdout, report.stdout);
+    let duplicate = bench()
+        .args(["run", "--output"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(!duplicate.status.success());
+    assert_eq!(summary, json(&dir.join("summary.json")));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires Bun on PATH"]
+fn a_stalled_worker_cannot_publish_a_summary() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("incomplete");
+    let stub = tmp.path().join("codex");
+    fs::write(
+        &stub,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'fake CLI'; exit 0; fi
+exec /bin/sleep 10
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let result = bench()
+        .args(["run", "--timeout-secs", "1", "--codex"])
+        .arg(&stub)
+        .arg("--output")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("timed out"));
+    assert!(dir.join("manifest.json").is_file());
+    assert!(!dir.join("summary.json").exists());
+    assert!(lines(&dir.join("samples.jsonl")).is_empty());
+}

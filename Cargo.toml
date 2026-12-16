@@ -1,0 +1,37 @@
+[workspace]
+members = ["crates/codex", "crates/replay"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "time"] }
+
+[package]
+name = "agent-bench"
+description = "Compare coding agent process lifetimes against deterministic local replies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-bench-codex = { path = "crates/codex" }
+agent-bench-replay = { path = "crates/replay" }
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

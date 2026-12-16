@@ -1,0 +1,78 @@
+# agent-bench
+
+Compare how a coding agent uses time and memory when you change the lifetime of its processes and conversations.
+
+Version 0.1 runs the **real Codex CLI** against a local, scripted [ADEMark replay server](https://github.com/zqkra/ademark/tree/eb03592b4bd622a1a50d0f75c0cb9a7fd17ea2e6/bench/replay). The runner creates empty workspaces and a temporary Codex home for each trial. You don't need a model API key, a ChatGPT login, Codevisor, or a separate ADEMark checkout.
+
+## Quick start
+
+Use Rust 1.88+ with Cargo, [Bun](https://bun.sh/) and a native [Codex CLI](https://github.com/openai/codex) on your PATH. Tested on Apple Silicon macOS with Codex 0.178.0 and Bun 1.4.5.
+
+```sh
+cargo run --locked --release -- run
+```
+
+The default run compares five policies. Each trial sends three prompts to each of four conversations distributed across two empty workspaces. Five repetitions give each policy one turn at the front of the run order. The CLI prints a comparison and writes a new directory under `results/`.
+
+To compare just the cost of unloading a conversation, run the following from the repo root.
+
+```sh
+cargo build --release --locked
+./target/release/agent-bench run \
+  --strategy shared,shared-evict \
+  --sessions 8 --workspaces 2 --turns 4 --repeats 6 \
+  --output results/eviction
+./target/release/agent-bench report results/eviction
+```
+
+Use a new output path for each run. Run `agent-bench run --help` for all options, including `--codex` and `--bun` for explicit executable paths. You can also install the binary with `cargo install --locked --path .`.
+
+## What changes between trials?
+
+| Strategy | App-server lifetime | What happens on the next prompt |
+| --- | --- | --- |
+| `per-turn` | One process per prompt | Launch a new server and resume by saved thread ID |
+| `per-session` | One process per conversation | Use the same loaded thread |
+| `per-workspace` | One process per workspace | Route the prompt to that workspace's server |
+| `shared` | One process for the trial | Use the loaded thread on the shared server |
+| `shared-evict` | One process for the trial | Resume the thread after an explicit unload |
+
+All policies send prompts sequentially in the same round-robin order. The runner waits for the current turn to finish before submitting the next prompt. This isolates lifecycle overhead. Throughput under parallel load, MCP costs, long idle periods and model quality are outside v0.1.
+
+## Read the table
+
+| Column | Interpretation |
+| --- | --- |
+| First / Follow-up | Median milliseconds from the start of handling a prompt to its first nonempty assistant text, including any launch, initialization and thread setup |
+| p95 | Follow-up latency at the 95th percentile. Shown with at least 20 follow-up samples per strategy |
+| ms/turn | Mean time through turn completion and release, including a share of final shutdown time |
+| Starts / Live | Server launches per trial and the maximum number of live servers |
+| Max MiB / End MiB | Median of each trial's largest sampled footprint and its final footprint before shutdown |
+
+Memory covers the launched Codex PIDs only. Use the native binary for this measurement. A wrapper that spawns another process can cause the runner to measure the wrapper. The macOS metric is physical footprint. The Linux implementation reads RSS. Compare results on the same host with the same binary versions and machine load.
+
+## Run artifacts
+
+- `manifest.json` records the plan, OS, architecture, build profile, executable versions, replay revision and accounting method.
+- `samples.jsonl` has one line per turn, including timings, server PID, workspace and memory.
+- `trials.jsonl` records completed trials, replay counters and teardown timings.
+- `summary.json` contains the comparison. It appears only after the entire run succeeds.
+
+You can use `agent-bench report <directory>` without Codex or Bun. See [Methodology](docs/methodology.md) for timing boundaries, validation, and limitations.
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+# Include the opt-in local process tests with Codex and Bun installed.
+cargo test --locked --workspace -- --include-ignored
+```
+
+- [Codex client](crates/codex/src/lib.rs) handles the stdio protocol, thread IDs and streaming.
+- [Replay](crates/replay/src/lib.rs) embeds the [vendored files and license](crates/replay/vendor/README.md), generates fixtures and checks request counts.
+- [Policies](src/policy.rs) decide where a thread runs and when to release it.
+- [Trials](src/trial.rs) apply each policy to the workload. [Reporting](src/report.rs) aggregates samples.
+
+The replay component comes from ADEMark under [Apache 2.0](crates/replay/vendor/ademark/LICENSE). This project runs independent harness measurements. Scores from the ADEMark desktop suite use a different methodology.
