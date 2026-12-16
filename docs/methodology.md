@@ -4,8 +4,6 @@ The question for v0.1 is how process placement and thread retention affect a seq
 
 ## Execution
 
-A run starts one local Bun process with the pinned ADEMark Responses API replay code. It listens on a random loopback port. Each session has a distinct user prompt. The same prompt repeats within that session. ADEMark counts assistant turns in the incoming history to select a scripted answer containing the expected session number and turn number. Missing history, an incorrect resume or a switched thread therefore produces an unexpected answer. Replies stream locally with no pacing. The token counts in the fixtures are placeholders.
-
 A **trial** is one strategy running the whole workload once. Each repetition visits all selected strategies. The first strategy moves to the end on each repetition. Use a repeat count divisible by the number of strategies for a balanced ordering. The runner does not flush filesystem caches. The first launch is a new process, and can have warm files in the OS cache.
 
 Each trial creates its own temporary home, Codex configuration and empty directories. All processes within that trial share the same Codex home. Session 1 uses workspace 1, session 2 uses workspace 2, and assignments wrap around. The runner sends turn 1 to each session, then turn 2 to each, and so on. At most one prompt is outstanding at a time. Open conversations can still retain multiple processes.
@@ -21,6 +19,14 @@ The runner starts a server only when the next prompt needs one. Each server rece
 | shared-evict | 1 | Unsubscribe after every turn and wait for `thread/closed`. Stop the server at trial end |
 
 The Codex unload delay is set to zero for all strategies. Only `shared-evict` explicitly unsubscribes. It measures immediate eviction, the most aggressive endpoint of a possible idle policy. It does not simulate a specific user think time.
+
+## Local replay
+
+Each trial starts a Rust worker thread on a fresh `127.0.0.1` port before timing begins. Codex sends one HTTP POST to `/v1/responses` per turn. The server accepts length-delimited JSON, emits a server-sent event stream with two text deltas and closes the connection. There is no artificial delay. The token counts are placeholders. The server supports the text workload only, without recorded sessions, tools, WebSockets or other provider formats.
+
+Each session repeats a single prompt such as `replay:harness-bench-0003`. The prompt omits the turn number. The server reconstructs it from the transcript, checks each earlier answer against the session and its position, and checks that the next turn matches its own request count. For example, the second request must carry the first reply, `harness-bench session=0003 turn=0001`. A fresh thread with a missing history cannot pass as a resume.
+
+The manifest identifies this implementation as `rust-responses-v1`. Local HTTP and stream handling are inside the timed part of a turn. Keep measurements from the earlier Bun/ADEMark implementation separate when comparing strategies.
 
 ## Timing and memory
 
@@ -48,13 +54,13 @@ For memory, the runner takes the maximum observed before or after release in eac
 - Linux sums `VmRSS` from `/proc/<pid>/status`. This can count shared pages multiple times.
 - Missing readings appear as null in JSON and a dash in the table. An empty set of processes contributes zero.
 
-The runner, replay process, and descendants of each launched PID are excluded. Use a native Codex executable. A shell or Node launcher that keeps running between the benchmark and Codex changes what gets measured.
+The runner (including its replay thread) and descendants of each launched PID are excluded. Use a native Codex executable. A shell or Node launcher that keeps running between the benchmark and Codex changes what gets measured.
 
 ## Validation and isolation
 
 Codex processes start with a restricted environment and temporary `HOME`, `CODEX_HOME`, and working directory. The configuration selects the replay provider, disables plugins and apps, and uses read-only threads. The runner checks the selected provider before submitting text. No model login is required. These controls isolate ordinary local runs, but are not an OS network sandbox. Use trusted executables.
 
-Every prompt must return the correct text for its thread and turn. Unexpected server requests, protocol errors, timeouts, failed turns, mismatched IDs, incorrect replay counts and unknown fixture matches fail the run. The server counters reset between trials. Only validated trials are appended to the JSONL outputs. The summary appears atomically after the replay server exits successfully.
+Every prompt must return the correct text for its thread and turn. Unexpected server requests, protocol errors, timeouts, failed turns, mismatched IDs and incorrect replay counts fail the run. The runner stops the replay worker and checks every session's request count before appending a trial to the JSONL outputs. The summary appears atomically after all trials succeed.
 
 If a run fails, inspect the error and the last completed trial. Use a new output directory for the retry. To reproduce one failure, pass only its strategy, set `--repeats 1`, and keep the session, workspace and turn counts unchanged.
 

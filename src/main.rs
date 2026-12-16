@@ -8,7 +8,6 @@ mod trial;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use harness_bench_replay::Replay;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use cli::{Action, Cli, Run};
@@ -45,10 +44,9 @@ async fn run(args: Run) -> Result<()> {
         binary = std::path::absolute(binary)?;
     }
     let version = environment::codex_version(&binary).await?;
-    let mut replay = Replay::start(&args.bun, plan.sessions, plan.turns).await?;
-    let mut output = report::Output::new(output, &plan, started, &version, &replay.bun_version)?;
+    let mut output = report::Output::new(output, &plan, started, &version)?;
     eprintln!(
-        "{version} · ADEMark local replay · sessions={} turns={} workspaces={}",
+        "{version} · local Rust replay · sessions={} turns={} workspaces={}",
         plan.sessions, plan.turns, plan.workspaces
     );
     let mut trials = Vec::new();
@@ -60,13 +58,12 @@ async fn run(args: Run) -> Result<()> {
                 plan.repeats * plan.strategies.len(),
                 strategy.name()
             );
-            let trial = trial::run(&plan, repeat, strategy, &binary, &mut replay)
+            let trial = trial::run(&plan, repeat, strategy, &binary)
                 .await
                 .with_context(|| format!("{} trial {repeat} failed", strategy.name()))?;
             output.record(&trial)?;
             trials.push(trial);
         }
     }
-    replay.stop().await?;
     output.finish(&plan, &trials)
 }

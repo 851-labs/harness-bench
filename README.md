@@ -2,11 +2,11 @@
 
 Compare how a coding agent uses time and memory when you change the lifetime of its processes and conversations.
 
-Version 0.1 runs the **real Codex CLI** against a local, scripted [ADEMark replay server](https://github.com/zqkra/ademark/tree/eb03592b4bd622a1a50d0f75c0cb9a7fd17ea2e6/bench/replay). The runner creates empty workspaces and a temporary Codex home for each trial. You don't need a model API key, a ChatGPT login, Codevisor, or a separate ADEMark checkout.
+Version 0.1 runs the **real Codex CLI** against a local Responses API server built into the benchmark. Each trial gets empty workspaces and a temporary Codex home. The server checks the conversation history and streams a predictable reply. You can measure launch, resume and teardown without a model API key, a ChatGPT login or a live model.
 
 ## Quick start
 
-Use Rust 1.88+ with Cargo, [Bun](https://bun.sh/) and a native [Codex CLI](https://github.com/openai/codex) on your PATH. Tested on Apple Silicon macOS with Codex 0.178.0 and Bun 1.4.5.
+Build with Rust 1.88+ and Cargo. The only external executable needed to run trials is a native [Codex CLI](https://github.com/openai/codex). Tested on Apple Silicon macOS with Codex 0.178.0.
 
 ```sh
 cargo run --locked --release -- run
@@ -25,7 +25,7 @@ cargo build --release --locked
 ./target/release/harness-bench report results/eviction
 ```
 
-Use a new output path for each run. Run `harness-bench run --help` for all options, including `--codex` and `--bun` for explicit executable paths. You can also install the binary with `cargo install --locked --path .`.
+Use a new output path for each run. Run `harness-bench run --help` for all options, including `--codex /path/to/codex` if Codex is outside your PATH. You can also install the binary with `cargo install --locked --path .`.
 
 ## What changes between trials?
 
@@ -53,12 +53,12 @@ Memory covers the launched Codex PIDs only. Use the native binary for this measu
 
 ## Run artifacts
 
-- `manifest.json` records the plan, OS, architecture, build profile, executable versions, replay revision and accounting method.
+- `manifest.json` records the plan, OS, architecture, build profile, executable versions, replay engine and accounting method.
 - `samples.jsonl` has one line per turn, including timings, server PID, workspace and memory.
 - `trials.jsonl` records completed trials, replay counters and teardown timings.
 - `summary.json` contains the comparison. It appears only after the entire run succeeds.
 
-You can use `harness-bench report <directory>` without Codex or Bun. See [Methodology](docs/methodology.md) for timing boundaries, validation, and limitations.
+You can use `harness-bench report <directory>` with just the benchmark binary, including for older summaries. Compare timings only across runs using the same replay engine. See [Methodology](docs/methodology.md) for timing boundaries, validation and limitations.
 
 ## Development
 
@@ -66,13 +66,13 @@ You can use `harness-bench report <directory>` without Codex or Bun. See [Method
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-# Include the opt-in local process tests with Codex and Bun installed.
+# Include the end-to-end test with Codex on PATH.
 cargo test --locked --workspace -- --include-ignored
 ```
 
 - [Codex client](crates/codex/src/lib.rs) handles the stdio protocol, thread IDs and streaming.
-- [Replay](crates/replay/src/lib.rs) embeds the [vendored files and license](crates/replay/vendor/README.md), generates fixtures and checks request counts.
+- [Replay](crates/replay/src/lib.rs) runs on loopback in a worker thread. It uses the Rust standard library and `serde_json`, which the Codex client already uses.
 - [Policies](src/policy.rs) decide where a thread runs and when to release it.
 - [Trials](src/trial.rs) apply each policy to the workload. [Reporting](src/report.rs) aggregates samples.
 
-The replay component comes from ADEMark under [Apache 2.0](crates/replay/vendor/ademark/LICENSE). This project runs independent harness measurements. Scores from the ADEMark desktop suite use a different methodology.
+The [ADEMark replay server](https://github.com/zqkra/ademark/tree/eb03592b4bd622a1a50d0f75c0cb9a7fd17ea2e6/bench/replay) inspired the local replay approach. This independent Rust implementation covers the text-only workload above. ADEMark desktop scores use a different methodology.

@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use harness_bench_codex::Client;
-use harness_bench_replay::{self as replay, Replay, Stats};
 use anyhow::{Context, Result, ensure};
+use harness_bench_codex::Client;
+use harness_bench_replay::{self as replay, Replay};
 use serde::Serialize;
 use tokio::time::timeout;
 
@@ -38,7 +38,7 @@ pub struct Sample {
 pub struct Trial {
     pub repeat: usize,
     pub strategy: Strategy,
-    pub replay: Stats,
+    pub replay: serde_json::Value,
     pub shutdown_ms: f64,
     #[serde(skip)]
     pub samples: Vec<Sample>,
@@ -157,13 +157,9 @@ impl Runner<'_> {
     }
 }
 
-pub async fn run(
-    plan: &Plan,
-    repeat: usize,
-    strategy: Strategy,
-    binary: &Path,
-    replay: &mut Replay,
-) -> Result<Trial> {
+pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) -> Result<Trial> {
+    let replay =
+        Replay::start(plan.sessions, plan.turns).context("starting local replay server")?;
     let mut runner = Runner {
         env: TrialEnv::new(&replay.base_url(), plan.workspaces)?,
         binary,
@@ -192,8 +188,7 @@ pub async fn run(
         .await
         .context("Codex shutdown timed out")??;
     let shutdown_ms = ms(start.elapsed());
-    let stats = replay.take_stats().await?;
-    stats.verify(plan.sessions, plan.turns)?;
+    let stats = replay.finish().context("validating replay")?;
     Ok(Trial {
         repeat,
         strategy,

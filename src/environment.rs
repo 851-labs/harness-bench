@@ -21,7 +21,9 @@ pub struct TrialEnv {
 
 impl TrialEnv {
     pub fn new(base_url: &str, workspaces: usize) -> Result<Self> {
-        let home = tempfile::Builder::new().prefix("harness-bench-").tempdir()?;
+        let home = tempfile::Builder::new()
+            .prefix("harness-bench-")
+            .tempdir()?;
         let state = home.path().join(".codex");
         fs::create_dir(&state)?;
         fs::write(

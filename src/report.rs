@@ -181,7 +181,7 @@ pub struct Output {
 }
 
 impl Output {
-    pub fn new(path: PathBuf, plan: &Plan, start: u128, codex: &str, bun: &str) -> Result<Self> {
+    pub fn new(path: PathBuf, plan: &Plan, start: u128, codex: &str) -> Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -192,8 +192,7 @@ impl Output {
             "started_unix_ms": start,
             "harness_bench": env!("CARGO_PKG_VERSION"),
             "codex": codex,
-            "bun": bun,
-            "ademark_revision": harness_bench_replay::ADEMARK_REVISION,
+            "replay": harness_bench_replay::ENGINE,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "memory_kind": memory::KIND,

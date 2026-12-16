@@ -56,10 +56,6 @@ pub struct Run {
     /// Codex CLI executable.
     #[arg(long, default_value = "codex")]
     pub codex: PathBuf,
-
-    /// Bun executable for the embedded ADEMark replay source.
-    #[arg(long, default_value = "bun")]
-    pub bun: PathBuf,
 }
 
 #[derive(Debug, Serialize)]

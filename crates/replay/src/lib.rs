@@ -1,241 +1,200 @@
-//! A loopback-only ADEMark server with a unique script for each conversation.
+//! A loopback-only Responses API server. Each trial owns one listener and
+//! one worker thread. There is no subprocess or fixture directory.
+
+mod http;
+mod protocol;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
-use std::path::Path;
-use std::process::Stdio;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::json;
-use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::time::timeout;
+pub use protocol::{answer, prompt};
+use serde_json::{Value, json};
 
-pub const ADEMARK_REVISION: &str = "eb03592b4bd622a1a50d0f75c0cb9a7fd17ea2e6";
-const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
+pub const ENGINE: &str = "rust-responses-v1";
 
-pub fn prompt(session: usize) -> String {
-    format!("replay:harness-bench-{session:04}")
+struct Script {
+    sessions: usize,
+    turns: usize,
+    counts: BTreeMap<String, usize>,
 }
 
-pub fn answer(session: usize, turn: usize) -> String {
-    format!("harness-bench session={session:04} turn={turn:04}")
-}
-
-fn write_session(mut writer: impl Write, session: usize, turns: usize) -> Result<()> {
-    writeln!(
-        writer,
-        "{}",
-        json!({
-            "type": "session", "name": prompt(session), "api": "openai",
-            "match": prompt(session), "pacing": "none", "stand_in": true
-        })
-    )?;
-    for turn in 1..=turns {
-        writeln!(
-            writer,
-            "{}",
-            json!({
-                "type": "turn", "index": turn - 1,
-                "blocks": [{"type": "text", "text": answer(session, turn)}],
-                "stop_reason": "end_turn", "usage": {"input_tokens": 12, "output_tokens": 8}
-            })
-        )?;
+impl Script {
+    fn respond(&mut self, body: &Value) -> Option<String> {
+        let model = body["model"].as_str()?;
+        let (session, turn) = protocol::identify(body)?;
+        if session > self.sessions || turn > self.turns {
+            return None;
+        }
+        let count = self.counts.entry(prompt(session)).or_default();
+        if turn != *count + 1 {
+            return None;
+        }
+        *count = turn;
+        Some(protocol::stream(model, session, turn))
     }
-    writer.flush()?;
-    Ok(())
-}
 
-fn install(root: &Path, sessions: usize, turns: usize) -> Result<()> {
-    for name in ["core", "replay", "sessions"] {
-        fs::create_dir(root.join(name))?;
-    }
-    fs::write(root.join("host.ts"), include_str!("host.ts"))?;
-    fs::write(
-        root.join("core/clock.ts"),
-        "export const nowNs = () => BigInt(Math.trunc(Bun.nanoseconds()));\n",
-    )?;
-    macro_rules! install_js {
-        ($($name:literal),+) => {
-            $(fs::write(
-                root.join("replay").join($name),
-                include_bytes!(concat!("../vendor/ademark/replay/", $name)),
-            )?;)+
-        };
-    }
-    install_js!(
-        "server.ts",
-        "openai.ts",
-        "anthropic.ts",
-        "session.ts",
-        "normalize.ts"
-    );
-    for session in 1..=sessions {
-        let file = File::create(root.join(format!("sessions/{session}.jsonl")))?;
-        write_session(BufWriter::new(file), session, turns)?;
-    }
-    Ok(())
-}
-
-#[derive(Deserialize)]
-struct Ready {
-    port: u16,
-    bun: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub struct Stats {
-    pub requests: usize,
-    pub by_session: BTreeMap<String, usize>,
-    pub unknown: usize,
-    pub rewrite_misses: usize,
-}
-
-impl Stats {
-    pub fn verify(&self, sessions: usize, turns: usize) -> Result<()> {
-        ensure!(
-            self.requests == sessions * turns
-                && self.unknown == 0
-                && self.rewrite_misses == 0
-                && self.by_session.len() == sessions
-                && (1..=sessions).all(|s| self.by_session.get(&prompt(s)) == Some(&turns)),
-            "unexpected replay counts for {sessions} sessions × {turns} turns: {self:?}"
-        );
-        Ok(())
+    fn verify(self) -> io::Result<Value> {
+        if self.counts.len() != self.sessions || self.counts.values().any(|&n| n != self.turns) {
+            return Err(io::Error::other(format!(
+                "incomplete replay: expected {} sessions × {} turns, got {:?}",
+                self.sessions, self.turns, self.counts
+            )));
+        }
+        // Preserve the original trial record. Unknowns abort the trial, and
+        // the text-only workload never needs a fixture path rewritten.
+        Ok(json!({
+            "requests": self.counts.values().sum::<usize>(),
+            "by_session": self.counts,
+            "unknown": 0,
+            "rewrite_misses": 0
+        }))
     }
 }
 
 pub struct Replay {
-    child: Child,
-    input: ChildStdin,
-    output: Lines<BufReader<ChildStdout>>,
-    _dir: TempDir,
-    port: u16,
-    pub bun_version: String,
-}
-
-async fn read<T: DeserializeOwned>(lines: &mut Lines<BufReader<ChildStdout>>) -> Result<T> {
-    let line = lines
-        .next_line()
-        .await?
-        .context("Bun exited before replying")?;
-    serde_json::from_str(&line).context("invalid response from replay host")
+    address: SocketAddr,
+    stopping: Arc<AtomicBool>,
+    worker: Option<JoinHandle<io::Result<Script>>>,
 }
 
 impl Replay {
-    pub async fn start(bun: &Path, sessions: usize, turns: usize) -> Result<Self> {
-        let dir = tempfile::tempdir()?;
-        install(dir.path(), sessions, turns)?;
-        // Resolve version-manager shims before switching to a throwaway home.
-        let exec = timeout(
-            CONTROL_TIMEOUT,
-            Command::new(bun)
-                .args([
-                    "--no-install",
-                    "--no-env-file",
-                    "-e",
-                    "console.log(process.execPath)",
-                ])
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .context("Bun lookup timed out")?
-        .with_context(|| format!("cannot run {} (install Bun or supply --bun)", bun.display()))?;
-        ensure!(
-            exec.status.success(),
-            "Bun lookup failed: {}",
-            String::from_utf8_lossy(&exec.stderr)
-        );
-        let path = String::from_utf8(exec.stdout)?;
-        let mut child = Command::new(path.trim())
-            .args(["--no-install", "--no-env-file", "host.ts"])
-            .current_dir(dir.path())
-            .env_clear()
-            .env("HOME", dir.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("launching ADEMark replay with Bun")?;
-        let input = child.stdin.take().context("missing replay stdin")?;
-        let mut output =
-            BufReader::new(child.stdout.take().context("missing replay stdout")?).lines();
-        let ready: Ready = timeout(CONTROL_TIMEOUT, read(&mut output))
-            .await
-            .context("timed out starting replay")??;
-        ensure!(ready.port != 0, "replay did not bind a port");
+    pub fn start(sessions: usize, turns: usize) -> io::Result<Self> {
+        if sessions == 0 || turns == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty replay workload",
+            ));
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let address = listener.local_addr()?;
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = stopping.clone();
+        let worker = thread::Builder::new()
+            .name("replay".to_owned())
+            .spawn(move || {
+                let mut script = Script {
+                    sessions,
+                    turns,
+                    counts: BTreeMap::new(),
+                };
+                for incoming in listener.incoming() {
+                    let socket = incoming?;
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    http::serve(socket, |body| script.respond(body))?;
+                }
+                Ok(script)
+            })?;
         Ok(Self {
-            child,
-            input,
-            output,
-            _dir: dir,
-            port: ready.port,
-            bun_version: ready.bun,
+            address,
+            stopping,
+            worker: Some(worker),
         })
     }
 
     pub fn base_url(&self) -> String {
-        format!("http://127.0.0.1:{}/v1", self.port)
+        format!("http://{}/v1", self.address)
     }
 
-    /// Take and reset the per-trial counters only after all workers have stopped.
-    pub async fn take_stats(&mut self) -> Result<Stats> {
-        timeout(CONTROL_TIMEOUT, async {
-            self.input.write_all(b"take\n").await?;
-            read(&mut self.output).await
-        })
-        .await
-        .context("timed out reading replay counters")?
+    fn shutdown(&mut self) -> io::Result<Script> {
+        let worker = self.worker.take().expect("worker is joined only once");
+        self.stopping.store(true, Ordering::Release);
+        // Wake the blocking accept. An already failed worker has closed its socket.
+        if !worker.is_finished() {
+            let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
+        }
+        worker
+            .join()
+            .map_err(|_| io::Error::other("replay worker panicked"))?
     }
 
-    pub async fn stop(mut self) -> Result<()> {
-        drop(self.input);
-        let status = timeout(CONTROL_TIMEOUT, self.child.wait())
-            .await
-            .context("timed out stopping replay")??;
-        ensure!(status.success(), "replay exited with {status}");
-        Ok(())
+    /// Only complete, exactly matched trials get an exportable receipt.
+    pub fn finish(mut self) -> io::Result<Value> {
+        self.shutdown()?.verify()
+    }
+}
+
+impl Drop for Replay {
+    fn drop(&mut self) {
+        if self.worker.is_some() {
+            let _ = self.shutdown();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
 
     #[test]
-    fn fixture_identifies_both_session_and_turn() {
-        let mut bytes = Vec::new();
-        write_session(&mut bytes, 2, 3).unwrap();
-        let lines: Vec<serde_json::Value> = String::from_utf8(bytes)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0]["match"], prompt(2));
-        assert_eq!(lines[3]["blocks"][0]["text"], answer(2, 3));
-        assert_ne!(answer(2, 1), answer(1, 1));
+    fn missing_sessions_and_duplicate_turns_are_rejected() {
+        let mut script = Script {
+            sessions: 2,
+            turns: 1,
+            counts: BTreeMap::new(),
+        };
+        let data = json!({"model":"test","stream":true,"input":[
+            {"role":"user","content":[{"text":prompt(1)}]}
+        ]});
+        assert!(script.respond(&data).is_some());
+        assert!(script.respond(&data).is_none());
+        assert!(script.verify().is_err());
+    }
+
+    fn post(replay: &Replay, session: usize) -> String {
+        let mut conn = TcpStream::connect(replay.address).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let body = json!({"stream":true,"model":"test","input":[
+            {"role":"user","content":[{"text":prompt(session)}]}
+        ]})
+        .to_string();
+        write!(
+            conn,
+            "POST /v1/responses HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut data = String::new();
+        conn.read_to_string(&mut data).unwrap();
+        data
     }
 
     #[test]
-    fn rejects_fallbacks_and_cross_session_skew() {
-        let mut stats = Stats {
-            requests: 4,
-            by_session: BTreeMap::from([(prompt(1), 2), (prompt(2), 2)]),
-            unknown: 0,
-            rewrite_misses: 0,
-        };
-        stats.verify(2, 2).unwrap();
-        stats.unknown = 1;
-        assert!(stats.verify(2, 2).is_err());
-        stats.unknown = 0;
-        stats.by_session.insert(prompt(1), 1);
-        stats.by_session.insert(prompt(2), 3);
-        assert!(stats.verify(2, 2).is_err());
+    fn loopback_server_verifies_the_request_and_stops() {
+        let replay = Replay::start(1, 1).unwrap();
+        let addr = replay.address;
+        assert!(addr.ip().is_loopback());
+        let data = post(&replay, 1);
+        assert!(data.starts_with("HTTP/1.1 200"));
+        assert!(data.contains("event: response.completed"));
+        let stats = replay.finish().unwrap();
+        assert_eq!(stats["requests"], 1);
+        assert_eq!(stats["by_session"][prompt(1)], 1);
+        assert!(TcpStream::connect(addr).is_err());
+    }
+
+    #[test]
+    fn bad_request_invalidates_even_an_otherwise_complete_trial() {
+        let replay = Replay::start(1, 1).unwrap();
+        assert!(post(&replay, 1).starts_with("HTTP/1.1 200"));
+        assert!(post(&replay, 2).starts_with("HTTP/1.1 400"));
+        assert!(replay.finish().is_err());
+    }
+
+    #[test]
+    fn cancellation_closes_the_listener() {
+        let replay = Replay::start(1, 1).unwrap();
+        let addr = replay.address;
+        drop(replay);
+        assert!(TcpStream::connect(addr).is_err());
     }
 }

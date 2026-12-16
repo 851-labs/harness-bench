@@ -62,7 +62,7 @@ fn refuses_partial_result_directory() {
 }
 
 #[test]
-#[ignore = "requires Codex CLI and Bun on PATH"]
+#[ignore = "requires Codex CLI on PATH"]
 fn real_codex_policies_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("run with spaces");
@@ -85,6 +85,9 @@ fn real_codex_policies_round_trip() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let manifest = json(&dir.join("manifest.json"));
+    assert_eq!(manifest["replay"], "rust-responses-v1");
+    assert!(manifest.get("bun").is_none());
     let trials = lines(&dir.join("trials.jsonl"));
     let samples = lines(&dir.join("samples.jsonl"));
     assert_eq!(trials.len(), 10);
@@ -94,6 +97,10 @@ fn real_codex_policies_round_trip() {
     for trial in &trials {
         assert_eq!(trial["replay"]["requests"], 6);
         assert_eq!(trial["replay"]["unknown"], 0);
+        for session in 1..=3 {
+            let prompt = format!("replay:harness-bench-{session:04}");
+            assert_eq!(trial["replay"]["by_session"][prompt], 2);
+        }
         let rows: Vec<_> = samples
             .iter()
             .filter(|row| row["repeat"] == trial["repeat"] && row["strategy"] == trial["strategy"])
@@ -157,7 +164,6 @@ fn real_codex_policies_round_trip() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "requires Bun on PATH"]
 fn a_stalled_worker_cannot_publish_a_summary() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
