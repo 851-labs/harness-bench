@@ -1,4 +1,4 @@
-# agent-bench
+# harness-bench
 
 Compare how a coding agent uses time and memory when you change the lifetime of its processes and conversations.
 
@@ -18,14 +18,14 @@ To compare just the cost of unloading a conversation, run the following from the
 
 ```sh
 cargo build --release --locked
-./target/release/agent-bench run \
+./target/release/harness-bench run \
   --strategy shared,shared-evict \
   --sessions 8 --workspaces 2 --turns 4 --repeats 6 \
   --output results/eviction
-./target/release/agent-bench report results/eviction
+./target/release/harness-bench report results/eviction
 ```
 
-Use a new output path for each run. Run `agent-bench run --help` for all options, including `--codex` and `--bun` for explicit executable paths. You can also install the binary with `cargo install --locked --path .`.
+Use a new output path for each run. Run `harness-bench run --help` for all options, including `--codex` and `--bun` for explicit executable paths. You can also install the binary with `cargo install --locked --path .`.
 
 ## What changes between trials?
 
@@ -58,7 +58,7 @@ Memory covers the launched Codex PIDs only. Use the native binary for this measu
 - `trials.jsonl` records completed trials, replay counters and teardown timings.
 - `summary.json` contains the comparison. It appears only after the entire run succeeds.
 
-You can use `agent-bench report <directory>` without Codex or Bun. See [Methodology](docs/methodology.md) for timing boundaries, validation, and limitations.
+You can use `harness-bench report <directory>` without Codex or Bun. See [Methodology](docs/methodology.md) for timing boundaries, validation, and limitations.
 
 ## Development
 

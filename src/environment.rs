@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-pub const PROVIDER: &str = "agent_bench";
+pub const PROVIDER: &str = "harness_bench";
 pub const MODEL: &str = "gpt-5.4";
 
 pub struct TrialEnv {
@@ -21,7 +21,7 @@ pub struct TrialEnv {
 
 impl TrialEnv {
     pub fn new(base_url: &str, workspaces: usize) -> Result<Self> {
-        let home = tempfile::Builder::new().prefix("agent-bench-").tempdir()?;
+        let home = tempfile::Builder::new().prefix("harness-bench-").tempdir()?;
         let state = home.path().join(".codex");
         fs::create_dir(&state)?;
         fs::write(
@@ -33,7 +33,7 @@ model = "{MODEL}"
 thread_unload_delay_secs = 0
 
 [model_providers.{PROVIDER}]
-name = "Agent Bench Replay"
+name = "Harness Bench Replay"
 base_url = "{base_url}"
 wire_api = "responses"
 supports_websockets = false

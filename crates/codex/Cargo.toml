@@ -1,5 +1,5 @@
 [package]
-name = "agent-bench-codex"
+name = "harness-bench-codex"
 description = "A single-flight client for the Codex app-server stdio protocol"
 version.workspace = true
 edition.workspace = true

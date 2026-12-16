@@ -8,7 +8,7 @@ mod trial;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use agent_bench_replay::Replay;
+use harness_bench_replay::Replay;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use cli::{Action, Cli, Run};

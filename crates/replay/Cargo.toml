@@ -1,5 +1,5 @@
 [package]
-name = "agent-bench-replay"
+name = "harness-bench-replay"
 description = "Local ADEMark replay service and synthetic session fixtures"
 version.workspace = true
 edition.workspace = true

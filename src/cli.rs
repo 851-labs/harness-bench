@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::policy::Strategy;
 
 #[derive(Debug, Parser)]
-#[command(name = "agent-bench", version, about)]
+#[command(name = "harness-bench", version, about)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Action,
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn defaults_and_rotation() {
-        let Action::Run(run) = Cli::parse_from(["agent-bench", "run", "--sessions", "1"]).command
+        let Action::Run(run) = Cli::parse_from(["harness-bench", "run", "--sessions", "1"]).command
         else {
             unreachable!()
         };
@@ -140,10 +140,10 @@ mod tests {
 
     #[test]
     fn rejects_invalid_workloads() {
-        assert!(Cli::try_parse_from(["agent-bench", "run", "--turns", "0"]).is_err());
+        assert!(Cli::try_parse_from(["harness-bench", "run", "--turns", "0"]).is_err());
         for args in [["--strategy", "shared,shared"], ["--workspaces", "5"]] {
             let Action::Run(run) =
-                Cli::parse_from(["agent-bench", "run", args[0], args[1]]).command
+                Cli::parse_from(["harness-bench", "run", args[0], args[1]]).command
             else {
                 unreachable!()
             };

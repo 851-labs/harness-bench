@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use agent_bench_codex::Client;
-use agent_bench_replay::{self as replay, Replay, Stats};
+use harness_bench_codex::Client;
+use harness_bench_replay::{self as replay, Replay, Stats};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use tokio::time::timeout;

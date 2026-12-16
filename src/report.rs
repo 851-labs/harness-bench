@@ -190,10 +190,10 @@ impl Output {
         let manifest = json!({
             "schema_version": SCHEMA,
             "started_unix_ms": start,
-            "agent_bench": env!("CARGO_PKG_VERSION"),
+            "harness_bench": env!("CARGO_PKG_VERSION"),
             "codex": codex,
             "bun": bun,
-            "ademark_revision": agent_bench_replay::ADEMARK_REVISION,
+            "ademark_revision": harness_bench_replay::ADEMARK_REVISION,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "memory_kind": memory::KIND,

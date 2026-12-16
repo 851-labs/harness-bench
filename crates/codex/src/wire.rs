@@ -42,7 +42,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
 
     pub async fn initialize(&mut self) -> Result<()> {
         self.call("initialize", json!({
-            "clientInfo": {"name": "agent-bench", "title":"agent-bench", "version":env!("CARGO_PKG_VERSION")},
+            "clientInfo": {"name": "harness-bench", "title":"harness-bench", "version":env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true}
         })).await?;
         self.send(json!({"method":"initialized"})).await

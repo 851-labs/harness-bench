@@ -16,7 +16,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "time"] }
 
 [package]
-name = "agent-bench"
+name = "harness-bench"
 description = "Compare coding agent process lifetimes against deterministic local replies"
 version.workspace = true
 edition.workspace = true
@@ -24,8 +24,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-agent-bench-codex = { path = "crates/codex" }
-agent-bench-replay = { path = "crates/replay" }
+harness-bench-codex = { path = "crates/codex" }
+harness-bench-replay = { path = "crates/replay" }
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 serde.workspace = true

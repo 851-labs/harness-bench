@@ -7,7 +7,7 @@ use std::process::Command;
 use serde_json::Value;
 
 fn bench() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_agent-bench"))
+    Command::new(env!("CARGO_BIN_EXE_harness-bench"))
 }
 
 fn json(path: &Path) -> Value {

@@ -19,11 +19,11 @@ pub const ADEMARK_REVISION: &str = "eb03592b4bd622a1a50d0f75c0cb9a7fd17ea2e6";
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn prompt(session: usize) -> String {
-    format!("replay:agent-bench-{session:04}")
+    format!("replay:harness-bench-{session:04}")
 }
 
 pub fn answer(session: usize, turn: usize) -> String {
-    format!("agent-bench session={session:04} turn={turn:04}")
+    format!("harness-bench session={session:04} turn={turn:04}")
 }
 
 fn write_session(mut writer: impl Write, session: usize, turns: usize) -> Result<()> {
