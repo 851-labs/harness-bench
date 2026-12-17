@@ -1,0 +1,204 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fcfcfb;
+  --sheet: #fff;
+  --ink: #1b2028;
+  --muted: #5f6875;
+  --rule: #e0e3e7;
+  --line: #eceef0;
+  --shade: #f5f6f7;
+  --focus: #355ccc;
+  --codex: #486dde;
+  --claude: #d5693e;
+  --opencode: #18947c;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131517;
+    --sheet: #191c20;
+    --ink: #f0f2f6;
+    --muted: #a3abb6;
+    --rule: #34393f;
+    --line: #2a2f34;
+    --shade: #202429;
+    --focus: #93bcff;
+    --codex: #85a0ff;
+    --claude: #ff986c;
+    --opencode: #50c3a9;
+  }
+  .brand img { filter: invert(1); }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  width: min(1056px, 100% - 96px);
+  margin: auto;
+  color: var(--ink);
+  background: var(--bg);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; text-underline-offset: .23em; }
+a:hover { color: var(--focus); }
+svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; }
+header, footer, nav, header a, footer a, .intro, .toolbar, .tabs, .controls, .metric, .command {
+  display: flex;
+  align-items: center;
+}
+header, footer, .intro, .toolbar, .metric, .command { justify-content: space-between; }
+header { padding: 24px 0; border-bottom: 1px solid var(--rule); }
+nav { gap: 26px; color: var(--muted); }
+nav, footer { font-weight: 500; font-size: 13px; }
+header a, footer a { gap: 5px; text-decoration: none; }
+.brand { font-size: 17px; font-weight: 650; gap: 10px; letter-spacing: -.65px; }
+.intro { margin: 46px 0 31px; gap: 24px; align-items: end; }
+h1 { margin: 0; font-size: clamp(30px, 4vw, 42px); line-height: 1.15; letter-spacing: -.052em; font-weight: 650; }
+p { color: var(--muted); }
+.intro p { margin: 10px 0 0; font-size: 15px; }
+.meta { text-align: right; font: 12px/1.85 var(--mono); white-space: pre-line; color: var(--muted); }
+button, select, summary { cursor: pointer; font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+button { padding: 0; background: transparent; border: 0; }
+button:hover, summary:hover { color: var(--focus); }
+.tabs { gap: 30px; border-bottom: 1px solid var(--rule); }
+.tabs button {
+  color: var(--muted);
+  font-weight: 520;
+  padding: 11px 0 13px;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.tabs button[aria-pressed=true] { border-color: var(--ink); color: var(--ink); font-weight: 640; }
+.tabs button:hover { color: var(--ink); }
+.toolbar { margin: 22px 0 16px; flex-wrap: wrap; gap: 14px; }
+.controls { flex-wrap: wrap; gap: 8px; min-width: 0; }
+label { position: relative; min-width: 0; max-width: 100%; }
+label::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 5px);
+  right: 14px;
+  width: 5px;
+  height: 5px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+select, .command button {
+  appearance: none;
+  max-width: 100%;
+  background-color: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  padding: 7px 32px 7px 12px;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 20px;
+}
+select:hover, .command button:hover { border-color: var(--muted); }
+.config { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.sheet { border: 1px solid var(--rule); background-color: var(--sheet); border-radius: 11px; overflow: hidden; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+th, td { padding: 11px 15px; text-align: right; font: 13px/1.5 var(--mono); white-space: nowrap; }
+th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+th:first-child, td:first-child { padding-left: 20px; width: 19%; }
+th:nth-child(2) { width: 18%; }
+th:nth-child(3) { width: 30%; }
+th:last-child, td:last-child { padding-right: 20px; }
+thead th { font-family: inherit; font-size: 12px; font-weight: 550; color: var(--muted); background: var(--shade); border-bottom: 1px solid var(--rule); }
+thead th:nth-child(3) { color: var(--ink); }
+tbody tr + tr { border-top: 1px solid var(--line); }
+tbody tr:hover { background: var(--shade); }
+tbody th, td:nth-child(2) { font-family: inherit; }
+tbody th { font-weight: 560; }
+tbody th::before {
+  content: "";
+  display: inline-block;
+  border-radius: 50%;
+  background: var(--color);
+  width: 8px;
+  height: 8px;
+  margin: 0 9px 1px 0;
+}
+small { font-weight: 400; color: var(--muted); font-size: 11px; margin-left: 6px; }
+td:nth-child(2) { color: var(--muted); }
+[data-harness=codex] { --color: var(--codex); }
+[data-harness=claude] { --color: var(--claude); }
+[data-harness=opencode] { --color: var(--opencode); }
+.metric { gap: 10px; font-weight: 600; }
+.metric span { min-width: 6ch; }
+.track { flex: 1; height: 7px; background: var(--line); border-radius: 3px; }
+.track div { height: 100%; border-radius: inherit; background: var(--color); }
+.note { font-size: 13px; line-height: 1.65; margin: 14px 0 25px; }
+details { border-top: 1px solid var(--rule); font-size: 13px; }
+summary { padding: 18px 0; font-weight: 580; }
+details p { margin: 0 0 16px; }
+.command { padding: 10px 12px; gap: 16px; background: var(--shade); margin: 7px 0; border-radius: 8px; }
+.command button { padding: 3px 10px; font-size: 12px; }
+code { font: 12px/1.7 var(--mono); overflow-wrap: anywhere; }
+footer { color: var(--muted); border-top: 1px solid var(--rule); padding: 20px 0 34px; gap: 16px; }
+.sr { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+@media (max-width: 1050px) {
+  body { width: calc(100% - 52px); }
+  th, td { padding: 11px 9px; }
+  th:first-child, td:first-child { width: 22%; padding-left: 14px; }
+  th:last-child, td:last-child { padding-right: 14px; }
+  th:nth-child(3) { width: 25%; }
+}
+@media (max-width: 910px) {
+  .intro { display: block; margin: 34px 0 20px; }
+  .meta { text-align: left; font-size: 11px; margin-top: 10px; white-space: normal; }
+  tbody small { display: none; }
+  th:first-child, td:first-child { width: 19%; }
+  th:nth-child(2) { width: 22%; }
+  th:nth-child(3) { width: 29%; }
+  tr > :nth-child(6) { display: none; }
+}
+@media (max-width: 720px) {
+  body { width: calc(100% - 36px); }
+  header { padding: 18px 0; }
+  .brand { font-size: 16px; gap: 7px; }
+  nav { gap: 15px; font-size: 12px; }
+  .intro { margin-top: 28px; }
+  .intro p { font-size: 14px; }
+  .tabs { justify-content: space-between; gap: 0; }
+  .tabs button { font-size: 13px; padding-bottom: 10px; }
+  .toolbar { margin: 17px 0 12px; gap: 12px; }
+  .config { font-size: 12px; }
+  .controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .controls select { width: 100%; }
+  select { font-size: 12px; padding-left: 9px; padding-right: 26px; }
+  label::after { right: 11px; }
+  tr > :nth-child(n+4) { display: none; }
+  th:first-child, td:first-child { width: 28%; padding-left: 10px; }
+  th:nth-child(2) { width: 31%; }
+  th:nth-child(3) { width: auto; }
+  th, td { font-size: 12px; padding: 11px 4px; }
+  th:nth-child(3), td:nth-child(3) { padding-right: 11px; }
+  td:nth-child(2) { white-space: normal; }
+  tbody th::before { margin-right: 6px; width: 6px; height: 6px; }
+  .metric { gap: 5px; }
+  .note { font-size: 12px; }
+  footer { font-size: 12px; }
+}
+@media (max-width: 420px) {
+  th:first-child, td:first-child { width: 31%; }
+  th:nth-child(2) { width: 29%; }
+  tbody th { white-space: normal; }
+  thead th { font-size: 11px; }
+  .brand img { width: 23px; height: 23px; }
+  .controls { gap: 6px; }
+  nav { gap: 10px; }
+}
+@media (max-width: 365px) {
+  th, td, select, nav { font-size: 11px; }
+  .brand { font-size: 14px; gap: 5px; }
+  nav { gap: 8px; }
+  footer { font-size: 11px; gap: 5px; }
+  header, footer { flex-wrap: wrap; gap: 8px; }
+  nav { flex-wrap: wrap; }
+  .tabs button { font-size: 11px; }
+  .intro h1 { font-size: 27px; }
+}

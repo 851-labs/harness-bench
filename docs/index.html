@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harness Bench · Coding agent benchmarks</title>
+  <meta name="description" content="Compare startup, session reuse, idle memory and concurrent turns in Codex, Claude Code and OpenCode using deterministic local replay.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="./mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./site.css">
+  <script type="module" src="./site.js"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="./"><img src="./mark.svg" alt="" width="28" height="28">harness-bench</a>
+    <nav aria-label="Project">
+      <a id="method" href="https://github.com/851-labs/harness-bench/blob/main/docs/methodology.md">Methodology</a>
+      <a href="https://github.com/851-labs/harness-bench">GitHub <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M4 4h8v8"/></svg></a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="intro">
+      <div>
+        <h1>Coding agent benchmarks</h1>
+        <p>Real CLIs running against deterministic local replies. No live model latency.</p>
+      </div>
+      <div class="meta" id="meta"></div>
+    </div>
+    <p role="status" id="status">Loading benchmarks…</p>
+    <noscript>Enable JavaScript or <a href="./benchmarks.json">download the results</a>.</noscript>
+    <section id="results" aria-label="Benchmark results" hidden>
+      <div class="tabs" role="group" aria-label="Benchmark suite" id="suites"></div>
+      <div class="toolbar">
+        <div class="controls">
+          <label hidden><span class="sr">Workload</span><select id="cases"></select></label>
+          <label><span class="sr">Metric</span><select id="metric"></select></label>
+          <label hidden><span class="sr">Harness</span><select id="harness"></select></label>
+          <label hidden><span class="sr">Strategy</span><select id="strategies"></select></label>
+        </div>
+        <span class="config" id="config"></span>
+      </div>
+      <div class="sheet">
+        <table>
+          <caption class="sr" id="caption"></caption>
+          <thead><tr id="columns"></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p class="note" id="note" aria-live="polite"></p>
+      <details>
+        <summary>Run this benchmark</summary>
+        <p>Build the <a href="https://github.com/851-labs/harness-bench#quick-start">Rust CLI</a> and install the harness you want to test. Run each command separately on the same idle machine.</p>
+        <div id="commands"></div>
+      </details>
+    </section>
+  </main>
+
+  <footer>
+    <span id="build">harness-bench</span>
+    <a href="./benchmarks.json" download>
+      <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m-3-3 3 3 3-3M2 11v3h12v-3"/></svg>
+      Download JSON
+    </a>
+  </footer>
+</body>
+</html>

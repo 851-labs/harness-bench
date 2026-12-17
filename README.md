@@ -1,18 +1,32 @@
 # harness-bench
 
-Measure how **real Codex app-server processes** behave when you share a server, unload threads, issue concurrent turns or recover from a crash. A Rust Responses API server on loopback supplies predictable replies. Each trial uses a fresh Codex home and empty workspaces. No model account, API key, external replay server or JavaScript runtime is required.
+[View benchmarks](https://851-labs.github.io/harness-bench/) · [Methodology](docs/methodology.md) · [Publish results](docs/publishing.md)
+
+Compare how **Codex, Claude Code and OpenCode** use time and memory as you start processes, reuse sessions, handle concurrent prompts and recover from failures. A local Rust server checks the entire conversation and streams deterministic replies. No model account, API key, external server or JavaScript runtime is required by the benchmark.
 
 ## Quick start
 
-Build v0.4 with Rust 1.88+ and Cargo. To run trials, install the native [Codex CLI](https://github.com/openai/codex). Tested on Apple Silicon macOS with Codex 0.178.0.
+Build v0.5 with Rust 1.88+ and Cargo. Install the native executable for the harness you want to measure. The published baseline used Apple Silicon macOS with Codex 0.178.0, Claude Code 2.1.348 and OpenCode 2.5.1.
 
 ```sh
 cargo install --locked --path .
-harness-bench run --suite lifecycle --sessions 4 --turns 3 --output results/baseline
-harness-bench report results/baseline
+harness-bench run --harness codex --output results/codex
+harness-bench run --harness claude --output results/claude
+harness-bench run --harness opencode --output results/opencode
+harness-bench report results/claude
 ```
 
-To run directly from the checkout, use `cargo run --locked --release -- run`. The default suite is lifecycle. Use `--codex /path/to/codex` if Codex is outside PATH. The `--harness codex` selector is optional. Codex is the only supported harness in v0.4.
+To run from the checkout, use `cargo run --locked --release -- run`. The defaults are Codex and the lifecycle suite. Supply a binary outside PATH with `--codex PATH`, `--claude PATH` or `--opencode PATH` alongside its matching `--harness`. Use `--dry-run` to inspect the plan without launching a CLI.
+
+## Harness support
+
+| CLI | Transport | Lifecycle | Idle | Concurrency | Workloads |
+| --- | --- | --- | --- | --- | --- |
+| [Codex](https://github.com/openai/codex) | app-server over stdio | All five | All five | All four scenarios | All seven |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | Bidirectional stream-json | Per turn or per session | Keep alive or stop after idle | Per session, excluding crash | Text, stream, long context, MCP |
+| [OpenCode v2](https://opencode.ai/docs/cli/acp/) | ACP over stdio | All five | All five | All four scenarios | Text, stream, long context, MCP, provider error |
+
+Each suite defaults to supported cases. Unsupported requests fail during planning. Claude Code uses one process per conversation for persistent strategies. OpenCode starts a private server with each ACP client. Its `session/close` detaches the conversation without guaranteeing memory reclamation. See [adapter details](docs/methodology.md#execution).
 
 ## Choose a suite
 
@@ -31,14 +45,14 @@ harness-bench run --suite idle --sessions 8 --idle-ms 0,1000 --idle-after-ms 500
 harness-bench run --suite concurrency --sessions 8 --concurrency 2,4,8 \
   --strategy shared,bounded-pool --pool-size 2
 
-# Compare the same echo tool through two different protocols.
+# Compare the same echo tool through two different protocols in Codex.
 harness-bench run --suite workloads --scenario tool,mcp --strategy shared,per-turn
 
 # Inspect the full idle matrix without starting Codex or writing files.
 harness-bench run --suite idle --sweep --dry-run
 ```
 
-Use `harness-bench run --help` for all options. Comma-separated lists expand into separate cases. Each strategy runs the same cases. For example, `--sessions 4,8 --history short,long` creates four cases. The full idle sweep schedules **6 hours 35 minutes** of waiting with the default policies and one repetition. The other examples above take much less time.
+Use `harness-bench run --help` for all options. Comma-separated lists expand into separate cases. Each strategy runs the same cases. For example, `--sessions 4,8 --history short,long` creates four cases. The five-policy idle sweep schedules **6 hours 35 minutes** of waiting with the default policies and one repetition. The other examples above take much less time.
 
 ## Compare process lifetimes
 
@@ -66,9 +80,18 @@ Use a new output directory for each run. The default is `results/<timestamp>-<pi
 | `idle.jsonl` | Time series for the idle suite |
 | `summary.json` | Comparison grouped by case and strategy, published only after the run succeeds |
 
-Join records by `case_id`, `strategy` and `repeat`. The report command reads the saved summary without launching Codex and supports old v0.1 summaries. Pressing Ctrl-C ends a run and leaves the previously recorded trials available for inspection. A failed or interrupted run has no final summary.
+Join records by `case_id`, `strategy` and `repeat`. The report command reads the saved summary without launching any harness and supports old v0.1 summaries. Pressing Ctrl-C ends a run and leaves the previously recorded trials available for inspection. A failed or interrupted run has no final summary.
 
-Compare runs on the same host with matching versions, replay settings and machine load. Memory includes launched Codex PIDs only. macOS reports physical footprint and Linux reports RSS. A wrapper that spawns Codex can cause the benchmark to measure the wrapper. The runner and any MCP subprocesses are outside those measurements. Trials use isolated configuration and a local provider, but do not enforce an OS network sandbox. Use a trusted native executable.
+Compare runs on the same host with matching versions, replay settings and machine load. Memory includes the launched CLI and, for OpenCode, its private server. macOS reports physical footprint and Linux reports RSS. The runner and MCP subprocesses are excluded. Trials isolate user configuration and use loopback replay. They do not enforce an OS network sandbox. Use trusted native executables.
+
+## Publish results
+
+```sh
+harness-bench export --output docs/benchmarks.json results/codex results/claude results/opencode
+python3 -m http.server --bind 127.0.0.1 --directory docs 8000
+```
+
+The [static site](docs/index.html) reads one [aggregate JSON file](docs/benchmarks.json) with no frontend build step. Only commit results you intend to publish. See [publishing](docs/publishing.md) for the collection script and validation checks.
 
 ## Development
 
@@ -76,16 +99,16 @@ Compare runs on the same host with matching versions, replay settings and machin
 cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
-# Include live tests with Codex on PATH. The crash scenario kills a benchmark-owned child.
+# Include live tests with all three native CLIs on PATH. Crash tests kill benchmark workers.
 cargo test --workspace --locked -- --include-ignored
 cargo tree --workspace --locked --depth 1
 ```
 
-- [Codex client](crates/codex/src/lib.rs) handles stdio, streaming, tool requests and [concurrent turns](crates/codex/src/batch.rs).
-- [Replay](crates/replay/src/lib.rs) checks the [transcript](crates/replay/src/protocol.rs) and streams Responses API events. The [MCP fixture](src/mock_mcp.rs) is a mode of this binary.
+- [Harness selection](src/harness.rs) routes to the [Codex](crates/clients/src/codex/mod.rs), [Claude Code](crates/clients/src/claude.rs) and [OpenCode](crates/clients/src/opencode.rs) clients.
+- [Replay](crates/replay/src/lib.rs) checks transcripts and streams [Responses](crates/replay/src/protocol.rs) or [Messages](crates/replay/src/messages.rs) events. The [MCP fixture](src/mock_mcp.rs) is a mode of this binary.
 - [Plans](src/plan.rs), [policies](src/policy.rs), [serial trials](src/trial.rs) and [concurrent trials](src/concurrency.rs) define the workload. [Reporting](src/report.rs) aggregates the results.
 
-The workspace uses `serde` and `serde_json` for records and messages, `tokio` for child processes, timeouts and cancellation, `anyhow` for error context and `libc` for resource measurements on macOS and Linux. Replay uses the standard library and `serde_json`.
+The workspace uses `serde` and `serde_json` for records and messages, `tokio` for child processes, timeouts and cancellation, `anyhow` for error context and `libc` for resource measurements and child cleanup on macOS and Linux. Replay uses the standard library and `serde_json`.
 
 ## License
 
