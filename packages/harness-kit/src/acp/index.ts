@@ -1,7 +1,8 @@
 import { resolve } from "node:path"
 import { HarnessError, type Harness } from "../core/index.js"
 import { abortable, checkSignal, createHarness, type Connect } from "../core/adapter.js"
-import { Rpc, clientInfo, identifier, object, type Inbox, type Json } from "../core/rpc.js"
+import { Rpc, clientInfo, identifier, object, type Inbox } from "../core/rpc.js"
+import { initializeAcp, type AcpInfo } from "./initialize.js"
 import { AcpSession, cancelled } from "./session.js"
 
 type AcpMcpServer =
@@ -28,50 +29,9 @@ interface AcpOptions {
   onSpawn?: (pid: number) => void
 }
 
-interface AcpInfo {
-  readonly protocolVersion: 1
-  readonly name?: string
-  readonly version?: string
-  readonly authMethods: readonly string[]
-  readonly resume: "session/resume" | "session/load" | null
-  readonly close: boolean
-  readonly mcp: Readonly<{ http: boolean; sse: boolean }>
-}
-
 interface AcpHarness extends Harness<"acp"> {
   prewarm(): Promise<void>
   readonly info: AcpInfo | null
-}
-
-// Optional capability records may be absent or null. An unrelated truthy
-// value is not an advertisement for a method.
-function advertised(value: unknown) {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-}
-
-function negotiate(init: Json): AcpInfo {
-  if (init.protocolVersion !== 1)
-    throw new HarnessError("protocol", "Unsupported ACP version: " + init.protocolVersion)
-  const agent = object(init.agentInfo ?? {})
-  const capabilities = object(init.agentCapabilities ?? {})
-  const sessions = object(capabilities.sessionCapabilities ?? {})
-  const mcp = object(capabilities.mcpCapabilities ?? {})
-  const authMethods = Array.isArray(init.authMethods)
-    ? init.authMethods.map((method: unknown) => identifier(object(method).id))
-    : []
-  return Object.freeze({
-    protocolVersion: 1,
-    ...(typeof agent.name === "string" && { name: agent.name }),
-    ...(typeof agent.version === "string" && { version: agent.version }),
-    authMethods: Object.freeze(authMethods),
-    resume: advertised(sessions.resume)
-      ? "session/resume"
-      : capabilities.loadSession === true
-        ? "session/load"
-        : null,
-    close: advertised(sessions.close),
-    mcp: Object.freeze({ http: mcp.http === true, sse: mcp.sse === true }),
-  })
 }
 
 function pairs(values?: Readonly<Record<string, string>>) {
@@ -162,22 +122,23 @@ function acp(options: AcpOptions) {
       const rpc = new Rpc({ command, args, env, ...(cwd && { cwd }), jsonrpc: true }, inbox)
       server = rpc
       try {
-        const capabilities = negotiate(
-          await rpc.call("initialize", {
-            protocolVersion: 1,
-            clientInfo,
-            clientCapabilities: { elicitation: { form: {} } },
+        const { info: capabilities } = await initializeAcp({
+          initialize: () =>
+            rpc.call("initialize", {
+              protocolVersion: 1,
+              clientInfo,
+              clientCapabilities: { elicitation: { form: {} } },
+            }),
+          requiredTransports: mcpServers.flatMap((server) =>
+            "type" in server ? [server.type] : [],
+          ),
+          ...(authMethod !== undefined && {
+            authentication: {
+              methodId: authMethod,
+              authenticate: (methodId) => rpc.call("authenticate", { methodId }),
+            },
           }),
-        )
-        for (const entry of mcpServers) {
-          if ("type" in entry && !capabilities.mcp[entry.type])
-            throw new HarnessError("protocol", "Unsupported MCP transport: " + entry.type)
-        }
-        if (authMethod !== undefined) {
-          if (!capabilities.authMethods.includes(authMethod))
-            throw new HarnessError("agent", "Unsupported authentication method: " + authMethod)
-          await rpc.call("authenticate", { methodId: authMethod })
-        }
+        })
         if (rpc.closed || closed) throw new HarnessError("closed", "ACP connection closed")
         if (rpc.pid) onSpawn?.(rpc.pid)
         info = capabilities
@@ -278,5 +239,8 @@ function acp(options: AcpOptions) {
   }
 }
 
-export { acp }
+export { acp, initializeAcp }
+export type { AcpHandshake } from "./initialize.js"
 export type { AcpHarness, AcpInfo, AcpMcpServer, AcpOptions }
+export { acpStream } from "./stream.js"
+export type { AcpMessage } from "./stream.js"

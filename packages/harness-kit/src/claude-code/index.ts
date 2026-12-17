@@ -1,14 +1,9 @@
-import { spawn, type ChildProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { resolve } from "node:path"
 import { Readable } from "node:stream"
 import { setTimeout as delay } from "node:timers/promises"
-import {
-  query,
-  type Options,
-  type Query,
-  type SDKUserMessage,
-} from "@anthropic-ai/claude-agent-sdk"
+import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { openClaudeCodeQuery, type ClaudeCodeQuery } from "./query.js"
 import { HarnessError, type Harness, type SessionOptions } from "../core/index.js"
 import {
   type ActiveTurn,
@@ -40,8 +35,7 @@ class ClaudeSession extends SessionBase<"claude-code"> {
   readonly #input = new Readable({ objectMode: true, read() {} })
   #dispatched?: Promise<void>
   #query?: Query
-  #child?: ChildProcess
-  #exited?: Promise<void>
+  #process?: ClaudeCodeQuery<Query>
   #messages?: ClaudeMessages
   #durable: boolean
   #lost = false
@@ -94,22 +88,17 @@ class ClaudeSession extends SessionBase<"claude-code"> {
           ? { behavior: "allow", updatedInput: input }
           : { behavior: "deny", message: "Permission denied" }
       },
-      spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) => {
-        const child = spawn(command, args, {
-          cwd,
-          env,
-          signal,
-          stdio: ["pipe", "pipe", "ignore"],
-          windowsHide: true,
-        })
-        this.#child = child
-        this.#exited = new Promise((resolve) => {
-          child.once("close", () => resolve())
-        })
-        return child
-      },
     }
-    const runtime = query({ prompt: this.#requests(), options: opts })
+    const { query } = await import("@anthropic-ai/claude-agent-sdk")
+    checkSignal(signal)
+    const processHandle = openClaudeCodeQuery(opts, (spawnClaudeCodeProcess) =>
+      query({
+        prompt: this.#requests(),
+        options: { ...opts, spawnClaudeCodeProcess },
+      }),
+    )
+    this.#process = processHandle
+    const runtime = processHandle.query
     this.#query = runtime
     await deadline(
       abortable(runtime.initializationResult(), signal),
@@ -117,7 +106,7 @@ class ClaudeSession extends SessionBase<"claude-code"> {
       "Claude Code initialization timed out",
     )
     checkSignal(signal)
-    if (this.#child?.pid) config.onSpawn?.(this.#child.pid)
+    if (processHandle.pid) config.onSpawn?.(processHandle.pid)
     void this.#pump(runtime)
   }
 
@@ -197,15 +186,7 @@ class ClaudeSession extends SessionBase<"claude-code"> {
     this.#closing = true
     this.#input.push(null)
     try {
-      this.#query?.close()
-      if (this.#exited) {
-        try {
-          await deadline(this.#exited, 3_000, "Claude Code shutdown timed out")
-        } catch {
-          this.#child?.kill("SIGKILL")
-          await this.#exited
-        }
-      }
+      await this.#process?.close()
     } finally {
       this.detach()
     }
@@ -245,5 +226,5 @@ function createClaudeCode(options: ClaudeCodeOptions = {}): Harness<"claude-code
   })
 }
 
-export { createClaudeCode }
-export type { ClaudeCodeOptions }
+export { createClaudeCode, openClaudeCodeQuery }
+export type { ClaudeCodeOptions, ClaudeCodeQuery }

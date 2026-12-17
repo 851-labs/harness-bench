@@ -179,3 +179,7 @@ function createCodex(options: CodexOptions = {}): CodexHarness {
 
 export { createCodex }
 export type { CodexHarness, CodexOptions }
+export { createCodexClient } from "./client.js"
+export type { CodexClient, CodexTransport } from "./client.js"
+export { createCodexPool } from "./pool.js"
+export type { CodexPool } from "./pool.js"

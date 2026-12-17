@@ -25,10 +25,14 @@ function checkSignal(signal: AbortSignal): void {
   if (signal.aborted) throw new HarnessError("aborted", "Opening the session was cancelled")
 }
 
-async function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+async function abortable<T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+  reason?: () => Error,
+): Promise<T> {
   let abort!: () => void
   const interrupted = new Promise<never>((_, reject) => {
-    abort = () => reject(new HarnessError("aborted", "Operation cancelled"))
+    abort = () => reject(reason?.() ?? new HarnessError("aborted", "Operation cancelled"))
     if (signal.aborted) abort()
     else signal.addEventListener("abort", abort, { once: true })
   })

@@ -1,7 +1,7 @@
 // @ts-check
 import { $ } from "bun"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -44,8 +44,18 @@ try {
     join(dir, "check.ts"),
     `
       import { createSessionManager, HarnessError, type Harness } from "@lil-tech/harness-kit"
-      import { acp } from "@lil-tech/harness-kit/acp"
-      import { createCodex } from "@lil-tech/harness-kit/codex"
+      import { acp, acpStream, initializeAcp } from "@lil-tech/harness-kit/acp"
+      import { createCodex, createCodexClient, createCodexPool } from "@lil-tech/harness-kit/codex"
+      const pool = createCodexPool()
+      let closed = false
+      const lease = await pool.acquire("test", async () => createCodexClient({
+        send() {}, onMessage() {}, onFailure() {}, close() { closed = true }
+      }))
+      await lease.closeAndWait?.()
+      if (!closed) throw new Error("Missing transport shutdown")
+      const init = await initializeAcp({ initialize: async () => ({ protocolVersion: 1, custom: true }) })
+      if (!init.response.custom || init.info.protocolVersion !== 1) throw new Error("ACP negotiation failed")
+      if (typeof acpStream !== "function") throw new Error("Missing ACP stream")
       if (typeof HarnessError !== "function") throw new Error("Missing HarnessError")
       const client: Harness<"codex"> = createCodex({ env: {} })
       await client.close()
@@ -70,6 +80,40 @@ try {
   )
   await $`bun check.ts`.cwd(dir)
   await $`node --experimental-strip-types check.ts`.cwd(dir)
+  for (const [scope, packageName] of [
+    ["@anthropic-ai", "claude-agent-sdk"],
+    ["@types", "node"],
+  ]) {
+    const dest = join(dir, "node_modules", scope)
+    mkdirSync(dest, { recursive: true })
+    symlinkSync(resolve("node_modules", scope, packageName), join(dest, packageName), "junction")
+  }
+  await Bun.write(
+    join(dir, "claude.ts"),
+    `
+      import { query, type Options } from "@anthropic-ai/claude-agent-sdk"
+      import { openClaudeCodeQuery } from "@lil-tech/harness-kit/claude-code"
+      import { randomUUID } from "node:crypto"
+      const options: Options = {
+        abortController: new AbortController(),
+        env: { PATH: process.env.PATH },
+        sessionId: randomUUID(),
+        pathToClaudeCodeExecutable: ${JSON.stringify(resolve("tests/adapters/fake-claude.mjs"))},
+      }
+      const handle = openClaudeCodeQuery(options, spawnClaudeCodeProcess =>
+        query({ prompt: new ReadableStream(), options: { ...options, spawnClaudeCodeProcess } }))
+      try {
+        await handle.query.initializationResult()
+        if (!handle.pid) throw new Error("Missing Claude child")
+      } finally {
+        await handle.close()
+      }
+    `,
+  )
+  await $`bun check --strict --target es2022 --lib es2022,dom --types node --module nodenext --moduleResolution nodenext --skipLibCheck false claude.ts`.cwd(
+    dir,
+  )
+  await $`node --experimental-strip-types claude.ts`.cwd(dir)
   console.log(`${name}@${version} passed the isolated install check`)
 } finally {
   rmSync(dir, { recursive: true, force: true })

@@ -3,9 +3,11 @@ import { createInterface } from "node:readline"
 import { randomUUID } from "node:crypto"
 import assert from "node:assert/strict"
 
-const native = process.argv.find((a) => /^--(resume|session-id)=/.test(a))
-assert(native)
-const [flag, session_id] = native.split("=")
+const args = process.argv.slice(2)
+const index = args.findIndex((arg) => /^--(resume|session-id)(=|$)/.test(arg))
+assert.notEqual(index, -1)
+const [flag, session_id = args[index + 1]] = args[index].split("=")
+assert(session_id && !session_id.startsWith("--"))
 const write = (obj) => process.stdout.write(JSON.stringify(obj) + "\n")
 const frame = (obj) => write({ session_id, uuid: randomUUID(), ...obj })
 const result = (text, extra = {}) =>

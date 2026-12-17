@@ -134,6 +134,16 @@ const createGemini = acp({ command: "gemini", args: ["--acp"] })
 const harness = createGemini()
 ```
 
+## Keep an existing protocol client
+
+If your app already handles native events, approvals and chat storage, you can use the transport helpers directly. These helpers are experimental and require a build from this branch.
+
+- `/codex` provides `createCodexClient` for a framed app-server connection. Use `createCodexPool` to share initialized servers within one account and workspace.
+- `/claude-code` provides `openClaudeCodeQuery` to manage the CLI child while keeping the official SDK query and its controls.
+- `/acp` provides `acpStream` and `initializeAcp` for clients with custom capabilities, authentication and permission handlers.
+
+See [native integrations](https://github.com/851-labs/lil-harness-kit/blob/codex/native-adapters/docs/native.md) for ownership, shutdown and recovery.
+
 ## Turn behavior
 
 - Keep a session open for follow-ups. A second concurrent prompt in the same session returns a `busy` failure. Separate sessions can run in parallel.
