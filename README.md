@@ -94,7 +94,7 @@ npm run build
 npm run preview
 ```
 
-The [site](site/) uses TanStack Start to render static pages from one [aggregate JSON file](site/benchmarks.json). Only the site needs Node.js. See [publishing](docs/publishing.md) for the collection script, validation checks and Cloudflare deployment.
+The [site](site/) uses TanStack Start to render static pages from one [aggregate JSON file](site/benchmarks.json). Only the site needs Node.js. Push the reviewed export to `main` to publish it via Cloudflare Workers Builds. See [publishing](docs/publishing.md) for the collection script, validation checks and deployment settings.
 
 ## Development
 

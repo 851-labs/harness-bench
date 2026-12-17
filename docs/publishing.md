@@ -50,4 +50,10 @@ npm run dev
 
 Open the local URL printed by Vite. To preview production files, run `npm run build` followed by `npm run preview`. The build typechecks the site and checks each rendered table, reproduction command and local link.
 
-Review the export and commit `site/benchmarks.json`. The ignored `results/` directory stays local. The [Worker configuration](../site/wrangler.jsonc) publishes only `site/dist/client`. To deploy manually from `site/`, run `npm run build` followed by `npm run deploy` with an authenticated Wrangler session.
+Review the export and commit `site/benchmarks.json`. Push to `main` to publish it. The ignored `results/` directory stays local.
+
+## Cloudflare deployment
+
+[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/) connects the `harness-bench` Worker to `851-labs/harness-bench`. Each push to `main` runs `npm run build` followed by `npm run deploy` from `site/`. Preview builds are disabled. The [Worker configuration](../site/wrangler.jsonc) publishes only `site/dist/client`. Deployments use the checked-in export and never launch an agent.
+
+The connection lives in Cloudflare under **Settings → Builds**. To reproduce a deployment manually, run the same two npm commands from `site/` after `npm ci` with an authenticated Wrangler session.
