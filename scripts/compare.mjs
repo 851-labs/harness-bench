@@ -168,6 +168,45 @@ for (const { agent, drivers, strategies } of designs) {
   }
 }
 
+if (acp) {
+  // Measure the memory / throughput trade-off after the lifecycle comparison.
+  // All four chats issue a prompt at once, with a fresh home for each trial.
+  for (const { agent } of designs) {
+    console.error(agent, "parallel session manager")
+    execFileSync(
+      bin,
+      [
+        "run",
+        "--harness",
+        agent,
+        "--driver",
+        "typescript-manager",
+        "--suite",
+        "concurrency",
+        "--scenario",
+        "steady",
+        "--concurrency",
+        "4",
+        "--sessions",
+        "4",
+        "--workspaces",
+        "2",
+        "--turns",
+        "6",
+        "--repeats",
+        "6",
+        "--strategy",
+        "shared,per-session",
+        "--first-token-ms",
+        "50",
+        "--output",
+        join(root, "parallel", agent),
+      ],
+      { stdio: ["ignore", "ignore", "inherit"] },
+    )
+  }
+}
+
 const results = []
 for (const { agent, drivers, strategies } of designs) {
   for (const strategy of strategies)
