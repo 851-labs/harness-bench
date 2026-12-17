@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 use harness_bench_codex::{Client, Outcome, Turn};
-use harness_bench_replay::{self as replay, Config, Replay};
+use harness_bench_replay::{self as replay, Replay};
 use serde::Serialize;
 use tokio::process::Command;
 use tokio::task::JoinSet;
@@ -257,7 +257,7 @@ impl Runner<'_> {
         for (session, (pid, outcome)) in replies {
             let first_text_ms = ms(outcome.reply.first_at.duration_since(start));
             let turn_complete_ms = ms(outcome.reply.completed_at.duration_since(start));
-            let expected = replay::answer(session, turn);
+            let expected = replay::text(session, turn, plan.reply_bytes);
             if let Some(interrupted) = outcome.interrupt_at {
                 ensure!(
                     session == 1 && target_wave && plan.scenario == Scenario::Cancel,
@@ -288,6 +288,7 @@ impl Runner<'_> {
             }
             completed += 1;
             samples.push(Sample {
+                stream: crate::workload::Stream::from(&outcome.reply),
                 case_id: plan.case_id,
                 repeat: self.repeat,
                 strategy: self.strategy,
@@ -322,21 +323,7 @@ impl Runner<'_> {
 }
 
 pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) -> Result<Trial> {
-    let scenario = match plan.scenario {
-        Scenario::Steady => replay::Scenario::Normal,
-        Scenario::HeadOfLine => replay::Scenario::Straggler(plan.straggler_ms),
-        Scenario::Cancel => replay::Scenario::Cancel,
-        Scenario::Crash => replay::Scenario::Crash,
-    };
-    let replay = Replay::configured(Config {
-        sessions: plan.sessions,
-        turns: plan.turns,
-        concurrency: plan.concurrency,
-        first_token_ms: plan.first_token_ms,
-        history_bytes: plan.history.bytes(),
-        scenario,
-        ..Default::default()
-    })?;
+    let replay = Replay::configured(plan.replay())?;
     let mut runner = Runner {
         workers: BTreeMap::new(),
         env: TrialEnv::new(&replay.base_url(), plan.workspaces)?,
@@ -385,6 +372,7 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
     }
     let shutdown_ms = ms(start.elapsed());
     Ok(Trial {
+        fault: None,
         case_id: plan.case_id,
         repeat,
         strategy,

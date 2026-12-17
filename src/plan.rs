@@ -14,6 +14,8 @@ pub enum Suite {
     Lifecycle,
     Idle,
     Concurrency,
+    #[serde(alias = "workload")]
+    Workloads,
 }
 
 impl Suite {
@@ -22,6 +24,7 @@ impl Suite {
             Self::Lifecycle => &Strategy::LIFECYCLE,
             Self::Idle => &Strategy::IDLE,
             Self::Concurrency => &Strategy::CONCURRENT,
+            Self::Workloads => &Strategy::LIFECYCLE,
         }
     }
 }
@@ -34,9 +37,28 @@ pub enum Scenario {
     HeadOfLine,
     Cancel,
     Crash,
+    Text,
+    Stream,
+    LongContext,
+    Tool,
+    Mcp,
+    ProviderError,
+    Disconnect,
 }
 
 impl Scenario {
+    pub const WORKLOADS: [Self; 7] = [
+        Self::Text,
+        Self::Stream,
+        Self::LongContext,
+        Self::Tool,
+        Self::Mcp,
+        Self::ProviderError,
+        Self::Disconnect,
+    ];
+    pub fn fault(self) -> bool {
+        matches!(self, Self::ProviderError | Self::Disconnect)
+    }
     pub const CONCURRENCY: [Self; 4] = [Self::Steady, Self::HeadOfLine, Self::Cancel, Self::Crash];
 }
 
@@ -83,10 +105,60 @@ pub struct Plan {
     pub first_token_ms: u64,
     #[serde(default)]
     pub straggler_ms: u64,
+    #[serde(default)]
+    pub chunk_ms: u64,
+    #[serde(default)]
+    pub chunk_bytes: usize,
+    #[serde(default)]
+    pub reply_bytes: usize,
 }
 
 impl Plan {
+    pub fn replay(&self) -> harness_bench_replay::Config {
+        use harness_bench_replay::{Config, Scenario as Replay};
+        let scenario = match self.scenario {
+            Scenario::Steady | Scenario::Text | Scenario::Stream | Scenario::LongContext => {
+                Replay::Normal
+            }
+            Scenario::HeadOfLine => Replay::Straggler(self.straggler_ms),
+            Scenario::Cancel => Replay::Cancel,
+            Scenario::Crash => Replay::Crash,
+            Scenario::Tool => Replay::Tool,
+            Scenario::Mcp => Replay::Mcp,
+            Scenario::ProviderError => Replay::ProviderError,
+            Scenario::Disconnect => Replay::Disconnect,
+        };
+        Config {
+            sessions: self.sessions,
+            turns: self.turns,
+            concurrency: self.concurrency,
+            history_bytes: self.history.bytes(),
+            first_token_ms: self.first_token_ms,
+            chunk_ms: self.chunk_ms,
+            chunk_bytes: self.chunk_bytes,
+            reply_bytes: self.reply_bytes,
+            scenario,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if self.suite == Suite::Workloads {
+            ensure!(
+                Scenario::WORKLOADS.contains(&self.scenario),
+                "invalid workload scenario"
+            );
+        }
+        ensure!(
+            self.reply_bytes == 0 || self.reply_bytes >= 48,
+            "--reply-bytes must be at least 48"
+        );
+        if self.scenario == Scenario::Cancel {
+            ensure!(
+                self.chunk_bytes
+                    < harness_bench_replay::text(1, self.turns, self.reply_bytes).len(),
+                "cancel needs more than one text chunk"
+            );
+        }
         ensure!(
             self.workspaces <= self.sessions,
             "--workspaces cannot exceed --sessions"
@@ -157,6 +229,12 @@ impl Plan {
             label.push_str(&format!(
                 " {:?} width={} pool={} delay={}ms",
                 self.scenario, self.concurrency, self.pool_size, self.first_token_ms
+            ));
+        }
+        if self.suite == Suite::Workloads {
+            label.push_str(&format!(
+                " {:?} delay={}ms chunk-gap={}ms",
+                self.scenario, self.first_token_ms, self.chunk_ms
             ));
         }
         label

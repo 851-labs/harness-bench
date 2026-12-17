@@ -23,13 +23,13 @@ const RUN_HELP: &str = r#"Run Codex against deterministic local responses.
 
   harness-bench run [OPTIONS]
 
-  --suite NAME        lifecycle (default), idle or concurrency
+  --suite NAME        lifecycle (default), idle, concurrency or workloads
   --harness codex     Run the native Codex CLI
   --sessions LIST     Conversations per case (default 4)
   --workspaces N      Working directories in rotation (default min(2, sessions))
   --turns N           Prompts per conversation (default 3)
   --repeats N         Trials per strategy (lifecycle 5, other suites 1)
-  --strategy LIST     Strategies for this suite, repeatable (default all)
+  --strategy LIST     Repeatable (workloads defaults to shared, others to all)
   --history LIST      short,medium,long initial context (default short)
   --timeout-secs N    Deadline per operation, excluding idle waits (default 30)
   --output, --out DIR New result directory (default results/<timestamp>-<pid>)
@@ -57,8 +57,16 @@ Concurrency strategies
 
   --concurrency LIST  Maximum turns in a wave (default min(4, sessions))
   --scenario LIST     steady,head-of-line,cancel,crash (default all at width >= 2)
-  --first-token-ms N  Replay delay before text (default 50 in concurrency)
   --straggler-ms N    Extra delay for the head-of-line probe (default 250)
+
+Workloads (use any lifecycle strategy)
+  --scenario LIST     text,stream,long-context,tool,mcp,provider-error,disconnect
+
+Replay controls for all suites
+  --first-token-ms N  Delay before text (default 50 for concurrency, 75 for stream)
+  --chunk-ms N        Delay between deltas (default 10 for stream, otherwise 0)
+  --chunk-bytes N     Bytes per text delta (default 32 for stream, else two deltas)
+  --reply-bytes N     Total reply size >= 48 (default 512 for stream, else short)
 
 Lists use commas. Use --dry-run to check the number of trials and idle time."#;
 
@@ -142,6 +150,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
     let (mut suite, mut histories, mut gaps) = (Suite::Lifecycle, None, None);
     let (mut idle_after_ms, mut sample_ms, mut pool_size, mut lru_size) = (500, 250, 2, 2);
     let (mut dry_run, mut sweep) = (false, false);
+    let (mut chunk_ms, mut chunk_bytes, mut reply_bytes) = (None, None, None);
     let (mut widths, mut scenarios, mut first_token_ms, mut straggler_ms) = (None, None, None, 250);
     let mut strategies = Vec::new();
     let mut codex = PathBuf::from("codex");
@@ -209,6 +218,9 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
             "--scenario" => scenarios = Some(list(text()?, |s| choice(s, flag))?),
             "--concurrency" => widths = Some(list(text()?, |s| Ok(usize::from(count(s, flag)?)))?),
             "--first-token-ms" => first_token_ms = Some(millis(text()?, flag)?),
+            "--chunk-ms" => chunk_ms = Some(millis(text()?, flag)?),
+            "--chunk-bytes" => chunk_bytes = Some(usize::from(number()?)),
+            "--reply-bytes" => reply_bytes = Some(usize::from(number()?)),
             "--straggler-ms" => straggler_ms = millis(text()?, flag)?,
             "--strategy" => {
                 for name in text()?.split(',') {
@@ -233,18 +245,20 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
         }
     }
     ensure!(
-        suite != Suite::Lifecycle || !seen.contains("--pool-size"),
+        matches!(suite, Suite::Idle | Suite::Concurrency) || !seen.contains("--pool-size"),
         "--pool-size requires idle or concurrency"
     );
     if suite != Suite::Concurrency {
-        for flag in [
-            "--concurrency",
-            "--scenario",
-            "--first-token-ms",
-            "--straggler-ms",
-        ] {
+        for flag in ["--concurrency", "--straggler-ms"] {
             ensure!(!seen.contains(flag), "{flag} requires --suite concurrency");
         }
+    }
+    ensure!(
+        matches!(suite, Suite::Concurrency | Suite::Workloads) || scenarios.is_none(),
+        "--scenario requires concurrency or workloads"
+    );
+    if strategies.is_empty() && suite == Suite::Workloads {
+        strategies.push(Strategy::Shared);
     }
     if strategies.is_empty() {
         strategies.extend_from_slice(suite.strategies());
@@ -281,13 +295,21 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
             1
         };
         for &concurrency in widths.as_deref().unwrap_or(&[default_width]) {
-            let defaults: &[Scenario] = if suite == Suite::Concurrency && concurrency > 1 {
+            let defaults: &[Scenario] = if suite == Suite::Workloads {
+                &Scenario::WORKLOADS
+            } else if suite == Suite::Concurrency && concurrency > 1 {
                 &Scenario::CONCURRENCY
             } else {
                 &[Scenario::Steady]
             };
             for &scenario in scenarios.as_deref().unwrap_or(defaults) {
-                for &history in &histories {
+                let stream = scenario == Scenario::Stream;
+                let selected: &[History] = if scenario == Scenario::LongContext {
+                    &[History::Long]
+                } else {
+                    &histories
+                };
+                for &history in selected {
                     for &idle_ms in &gaps {
                         let plan = Plan {
                             case_id: plans.len() + 1,
@@ -311,8 +333,16 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
                             concurrency,
                             scenario,
                             straggler_ms,
-                            first_token_ms: first_token_ms
-                                .unwrap_or(if suite == Suite::Concurrency { 50 } else { 0 }),
+                            first_token_ms: first_token_ms.unwrap_or(if stream {
+                                75
+                            } else if suite == Suite::Concurrency {
+                                50
+                            } else {
+                                0
+                            }),
+                            chunk_ms: chunk_ms.unwrap_or(if stream { 10 } else { 0 }),
+                            chunk_bytes: chunk_bytes.unwrap_or(if stream { 32 } else { 0 }),
+                            reply_bytes: reply_bytes.unwrap_or(if stream { 512 } else { 0 }),
                         };
                         plan.validate()?;
                         plans.push(plan);
@@ -386,6 +416,21 @@ mod tests {
     fn rejects_invalid_workloads() {
         for args in [
             "run --turns 0",
+            "run --suite idle --turns 1",
+            "run --suite idle --strategy shared",
+            "run --suite idle --idle-ms 0 --idle-secs 0",
+            "run --suite idle --sample-ms 0",
+            "run --suite workloads --pool-size 3",
+            "run --suite workloads --scenario crash",
+            "run --suite workloads --reply-bytes 20",
+            "run --suite concurrency --concurrency 5",
+            "run --suite concurrency --scenario head-of-line --concurrency 1",
+            "run --suite concurrency --scenario crash --turns 1",
+            "run --suite concurrency --scenario cancel --chunk-bytes 99",
+            "run --suite concurrency --scenario stream",
+            "run --harness unknown",
+            "run --history short,short",
+            "run --idle-ms 500",
             "run --workspaces 5",
             "run --sessions 65536",
             "run --turns -1",

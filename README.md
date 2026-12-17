@@ -1,98 +1,90 @@
 # harness-bench
 
-Compare how a coding agent uses time and memory when you change the lifetime of its processes and conversations.
-
-Version 0.3 runs the **real Codex CLI** against a local Responses API server built into the benchmark. Each trial gets empty workspaces and a temporary Codex home. The server checks the conversation history and streams a predictable reply. You can measure launch, resume and teardown without a model API key, a ChatGPT login or a live model.
+Measure how **real Codex app-server processes** behave when you share a server, unload threads, issue concurrent turns or recover from a crash. A Rust Responses API server on loopback supplies predictable replies. Each trial uses a fresh Codex home and empty workspaces. No model account, API key, external replay server or JavaScript runtime is required.
 
 ## Quick start
 
-Build with Rust 1.88+ and Cargo. The only external executable needed to run trials is a native [Codex CLI](https://github.com/openai/codex). Tested on Apple Silicon macOS with Codex 0.178.0.
+Build v0.4 with Rust 1.88+ and Cargo. To run trials, install the native [Codex CLI](https://github.com/openai/codex). Tested on Apple Silicon macOS with Codex 0.178.0.
 
 ```sh
-cargo run --locked --release -- run
+cargo install --locked --path .
+harness-bench run --suite lifecycle --sessions 4 --turns 3 --output results/baseline
+harness-bench report results/baseline
 ```
 
-The default lifecycle suite compares five policies. Each trial sends three prompts to each of four conversations distributed across two empty workspaces. Five repetitions give each policy one turn at the front of the run order. The CLI prints a comparison and writes a new directory under `results/`.
+To run directly from the checkout, use `cargo run --locked --release -- run`. The default suite is lifecycle. Use `--codex /path/to/codex` if Codex is outside PATH. The `--harness codex` selector is optional. Codex is the only supported harness in v0.4.
 
-To compare just the cost of unloading a conversation, run the following from the repo root.
+## Choose a suite
 
-```sh
-cargo build --release --locked
-./target/release/harness-bench run \
-  --strategy shared,shared-evict \
-  --sessions 8 --workspaces 2 --turns 4 --repeats 6 \
-  --output results/eviction
-./target/release/harness-bench report results/eviction
-```
-
-Use a new output path for each run. Run `harness-bench run --help` for all options, including `--codex /path/to/codex` if Codex is outside your PATH. You can also install the binary with `cargo install --locked --path .`.
-
-## Idle and history tests
+| Suite | Question | What to look at |
+| --- | --- | --- |
+| [lifecycle](docs/methodology.md) | What does each prompt pay for process and thread setup? | First text, follow-up p95, starts, service time, footprint |
+| [idle](docs/idle.md) | When is releasing a thread or process worth the cost of restoring it? | First prompt after a pause, CPU, retained MiB, MiB-seconds |
+| [concurrency](docs/concurrency.md) | Can one slow, cancelled or crashed session delay other sessions? | Throughput, peer latency, interrupt time, recovery, peak overlap |
+| [workloads](docs/workloads.md) | What changes with paced output, large histories, tools and failed requests? | Stream duration, tool calls, error detection and recovery |
 
 ```sh
+# Compare leaving sessions warm with releasing resources after 500 ms.
 harness-bench run --suite idle --sessions 8 --idle-ms 0,1000 --idle-after-ms 500
+
+# Compare one shared server with a two-process pool.
+harness-bench run --suite concurrency --sessions 8 --concurrency 2,4,8 \
+  --strategy shared,bounded-pool --pool-size 2
+
+# Compare the same echo tool through two different protocols.
+harness-bench run --suite workloads --scenario tool,mcp --strategy shared,per-turn
+
+# Inspect the full idle matrix without starting Codex or writing files.
 harness-bench run --suite idle --sweep --dry-run
 ```
 
-The [idle suite](docs/idle.md) measures CPU, MiB-seconds and restoration after a pause. The full sweep schedules over six hours of idle time. Use `--dry-run` to inspect it first. The `--history` option sets the initial context for each session. Short adds no padding, medium adds 16 KiB of generated source text and long adds 128 KiB. The replay server checks that the original context survives every resume.
+Use `harness-bench run --help` for all options. Comma-separated lists expand into separate cases. Each strategy runs the same cases. For example, `--sessions 4,8 --history short,long` creates four cases. The full idle sweep schedules **6 hours 35 minutes** of waiting with the default policies and one repetition. The other examples above take much less time.
 
-## Concurrent sessions
-
-```sh
-harness-bench run --suite concurrency --sessions 8 --concurrency 4,8 --strategy shared,bounded-pool
-```
-
-The [concurrency suite](docs/concurrency.md) runs simultaneous turns, checks whether a slow turn delays its peers, interrupts a stream and recovers from a deliberately terminated benchmark-owned child. Select `--scenario steady` for a throughput-only run.
-
-## What changes between lifecycle trials?
+## Compare process lifetimes
 
 | Strategy | App-server lifetime | What happens on the next prompt |
 | --- | --- | --- |
 | `per-turn` | One process per prompt | Launch a new server and resume by saved thread ID |
 | `per-session` | One process per conversation | Use the same loaded thread |
-| `per-workspace` | One process per workspace | Route the prompt to that workspace's server |
-| `shared` | One process for the trial | Use the loaded thread on the shared server |
-| `shared-evict` | One process for the trial | Resume the thread after an explicit unload |
+| `per-workspace` | One process per workspace | Route to that workspace's server |
+| `shared` | One process per trial | Use the loaded thread on the shared server |
+| `shared-evict` | One process per trial | Resume after an explicit unload |
 
-All lifecycle policies send prompts sequentially in the same round-robin order. The runner waits for the current turn to finish before submitting the next prompt. This isolates lifecycle overhead. Use a separate suite for idle time.
+The lifecycle suite sends prompts sequentially in round-robin order. Defaults are four sessions, two workspaces, three prompts per conversation and five repetitions. The starting strategy rotates on each repetition. Use a repeat count divisible by the number of strategies for balanced ordering.
 
-## Read the table
+**First** and **Follow-up** show median milliseconds to first text, including setup. **p95** appears after 20 follow-up samples. **ms/turn** includes release and final shutdown. **Starts** counts launches per trial and **Live** shows the maximum number of servers. **Max MiB** and **End MiB** show medians of the largest and final sampled footprints across trials. See the [timing definitions](docs/methodology.md) for details.
 
-| Column | Interpretation |
+## Results
+
+Use a new output directory for each run. The default is `results/<timestamp>-<pid>`. Results stay local and are ignored by Git.
+
+| File | Contents |
 | --- | --- |
-| First / Follow-up | Median milliseconds from the start of handling a prompt to its first nonempty assistant text, including any launch, initialization and thread setup |
-| p95 | Follow-up latency at the 95th percentile. Shown with at least 20 follow-up samples per strategy |
-| ms/turn | Mean time through turn completion and release, including a share of final shutdown time |
-| Starts / Live | Server launches per trial and the maximum number of live servers |
-| Max MiB / End MiB | Median of each trial's largest sampled footprint and its final footprint before shutdown |
+| `manifest.json` | Resolved plans, versions, OS, architecture, model, replay engine, build and memory method |
+| `samples.jsonl` | Successful turns with timestamps relative to the prompt or wave, server PIDs, stream counters and memory |
+| `trials.jsonl` | Validated trials with replay counters, shutdown time and suite-specific measurements |
+| `idle.jsonl` | Time series for the idle suite |
+| `summary.json` | Comparison grouped by case and strategy, published only after the run succeeds |
 
-Memory covers the launched Codex PIDs only. Use the native binary for this measurement. A wrapper that spawns another process can cause the runner to measure the wrapper. The macOS metric is physical footprint. The Linux implementation reads RSS. Compare results on the same host with the same binary versions and machine load.
+Join records by `case_id`, `strategy` and `repeat`. The report command reads the saved summary without launching Codex and supports old v0.1 summaries. Pressing Ctrl-C ends a run and leaves the previously recorded trials available for inspection. A failed or interrupted run has no final summary.
 
-## Run artifacts
-
-- `manifest.json` records the plan, OS, architecture, build profile, executable versions, replay engine and accounting method.
-- `samples.jsonl` has one line per turn, including timings, server PID, workspace and memory.
-- `trials.jsonl` records completed trials, replay counters and teardown timings.
-- `summary.json` contains the comparison. It appears only after the entire run succeeds.
-
-You can use `harness-bench report <directory>` with just the benchmark binary, including for older summaries. Compare timings only across runs using the same replay engine. See [Methodology](docs/methodology.md) for timing boundaries, validation and limitations.
+Compare runs on the same host with matching versions, replay settings and machine load. Memory includes launched Codex PIDs only. macOS reports physical footprint and Linux reports RSS. A wrapper that spawns Codex can cause the benchmark to measure the wrapper. The runner and any MCP subprocesses are outside those measurements. Trials use isolated configuration and a local provider, but do not enforce an OS network sandbox. Use a trusted native executable.
 
 ## Development
 
-The workspace uses `serde` and `serde_json` for records and protocol messages, `tokio` for child processes, timeouts and cancellation, and `anyhow` for error context. On macOS and Linux, `libc` provides platform resource measurements. Replay uses only `serde_json` and the Rust standard library. No JavaScript runtime, fixture download or separate server is needed.
-
 ```sh
-cargo tree --locked --workspace --depth 1
 cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-# Include the end-to-end test with Codex on PATH.
-cargo test --locked --workspace -- --include-ignored
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+# Include live tests with Codex on PATH. The crash scenario kills a benchmark-owned child.
+cargo test --workspace --locked -- --include-ignored
+cargo tree --workspace --locked --depth 1
 ```
 
-- [Codex client](crates/codex/src/lib.rs) handles the stdio protocol, thread IDs and streaming.
-- [Replay](crates/replay/src/lib.rs) runs on loopback in a worker thread. The [protocol](crates/replay/src/protocol.rs) checks prior turns and generates text events.
-- [Policies](src/policy.rs) decide where a thread runs and when to release it.
-- [Trials](src/trial.rs) apply each policy to the workload. [Reporting](src/report.rs) aggregates samples.
+- [Codex client](crates/codex/src/lib.rs) handles stdio, streaming, tool requests and [concurrent turns](crates/codex/src/batch.rs).
+- [Replay](crates/replay/src/lib.rs) checks the [transcript](crates/replay/src/protocol.rs) and streams Responses API events. The [MCP fixture](src/mock_mcp.rs) is a mode of this binary.
+- [Plans](src/plan.rs), [policies](src/policy.rs), [serial trials](src/trial.rs) and [concurrent trials](src/concurrency.rs) define the workload. [Reporting](src/report.rs) aggregates the results.
 
-The [ADEMark replay server](https://github.com/zqkra/ademark/tree/eb03592b4bd622a1a50d0f75c0cb9a7fd17ea2e6/bench/replay) inspired the local replay approach. This independent Rust implementation covers the text-only workload above. ADEMark desktop scores use a different methodology.
+The workspace uses `serde` and `serde_json` for records and messages, `tokio` for child processes, timeouts and cancellation, `anyhow` for error context and `libc` for resource measurements on macOS and Linux. Replay uses the standard library and `serde_json`.
+
+The [ADEMark replay server](https://github.com/zqkra/ademark/tree/eb03592b4bd622a1a50d0f75c0cb9a7fd17ea2e6/bench/replay) inspired this approach. This project implements its own workload and measures the harness independently of any desktop application.

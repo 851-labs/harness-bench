@@ -3,7 +3,9 @@
 
 mod batch;
 mod wire;
+mod workload;
 pub use batch::{Outcome, Turn};
+pub use workload::{Failure, Fault, ToolCall};
 
 use std::path::Path;
 use std::process::Stdio;
@@ -23,6 +25,9 @@ pub struct Client {
 pub struct Reply {
     pub text: String,
     pub first_at: Instant,
+    pub last_at: Instant,
+    pub deltas: usize,
+    pub tool_ms: Option<f64>,
     pub completed_at: Instant,
 }
 
@@ -56,6 +61,16 @@ impl Client {
         provider: &str,
         existing: Option<&str>,
     ) -> Result<String> {
+        self.open_with(cwd, provider, existing, None).await
+    }
+
+    pub async fn open_with(
+        &mut self,
+        cwd: &Path,
+        provider: &str,
+        existing: Option<&str>,
+        dynamic_tool: Option<serde_json::Value>,
+    ) -> Result<String> {
         let mut params = json!({
             "cwd":cwd, "modelProvider":provider,
             "approvalPolicy":"never", "sandbox":"read-only",
@@ -65,7 +80,13 @@ impl Client {
                 params["threadId"] = json!(id);
                 "thread/resume"
             }
-            None => "thread/start",
+            None => {
+                params["useSearchMcp"] = json!(false);
+                if let Some(tool) = dynamic_tool {
+                    params["dynamicTools"] = json!([tool]);
+                }
+                "thread/start"
+            }
         };
         let result = self.wire.call(method, params).await?;
         let id = result["thread"]["id"]
@@ -83,6 +104,15 @@ impl Client {
     }
 
     pub async fn turn(&mut self, thread: &str, prompt: &str) -> Result<Reply> {
+        self.turn_with(thread, prompt, None).await
+    }
+
+    pub async fn turn_with(
+        &mut self,
+        thread: &str,
+        prompt: &str,
+        tool: Option<ToolCall>,
+    ) -> Result<Reply> {
         let result = self
             .wire
             .call(
@@ -94,8 +124,40 @@ impl Client {
             .await?;
         let id = result["turn"]["id"].as_str().context("missing turn id")?;
         let mut stream = StreamedReply::default();
+        let mut called = false;
+        let mut tool_ms = None;
         loop {
-            if let Some(reply) = stream.push(self.wire.next().await?, thread, id)? {
+            let frame = self.wire.next().await?;
+            let body = &frame.body;
+            let params = &body["params"];
+            if body["method"] == "item/tool/call" {
+                ensure!(!called, "duplicate dynamic tool call");
+                let expected = tool.as_ref().context("unexpected dynamic tool request")?;
+                expected.validate_request(params, thread, id)?;
+                let rpc_id = body.get("id").context("missing dynamic tool RPC id")?;
+                self.wire
+                    .send(json!({"id":rpc_id,"result":{
+                        "success":true,"contentItems":[{"type":"inputText","text":expected.result}]
+                    }}))
+                    .await?;
+                called = true;
+            }
+            if body["method"] == "item/completed"
+                && matches!(
+                    params["item"]["type"].as_str(),
+                    Some("dynamicToolCall" | "mcpToolCall")
+                )
+            {
+                ensure!(tool_ms.is_none(), "duplicate tool completion");
+                let expected = tool.as_ref().context("unexpected tool completion")?;
+                tool_ms = Some(expected.validate_completion(params, thread, id, called)?);
+            }
+            if let Some(mut reply) = stream.push(frame, thread, id)? {
+                ensure!(
+                    tool.is_some() == tool_ms.is_some(),
+                    "missing verified tool completion"
+                );
+                reply.tool_ms = tool_ms;
                 return Ok(reply);
             }
         }
@@ -133,6 +195,8 @@ impl Client {
 #[derive(Default)]
 struct StreamedReply {
     first_at: Option<Instant>,
+    last_at: Option<Instant>,
+    deltas: usize,
     text: String,
 }
 
@@ -158,6 +222,8 @@ impl StreamedReply {
                 let delta = params["delta"].as_str().context("invalid text delta")?;
                 if !delta.is_empty() {
                     self.first_at.get_or_insert(frame.at);
+                    self.last_at = Some(frame.at);
+                    self.deltas += 1;
                     self.text.push_str(delta);
                 }
             }
@@ -174,6 +240,9 @@ impl StreamedReply {
                     done["error"]
                 );
                 return Ok(Some(Reply {
+                    deltas: self.deltas,
+                    last_at: self.last_at.context("missing last text delta")?,
+                    tool_ms: None,
                     text: std::mem::take(&mut self.text),
                     first_at: self
                         .first_at

@@ -3,6 +3,7 @@
 
 mod http;
 mod protocol;
+pub mod tool;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -15,10 +16,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use http::Response;
-pub use protocol::{answer, input, prompt};
+pub use protocol::{answer, input, prompt, text};
 use serde_json::{Value, json};
 
-pub const ENGINE: &str = "rust-responses-v2";
+pub const ENGINE: &str = "rust-responses-v3";
+pub const PROVIDER_ERROR: &str = "harness-bench:scripted-provider-error";
 pub const PROBE: &str = "harness-bench:isolated-probe";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,6 +30,19 @@ pub enum Scenario {
     Straggler(u64),
     Cancel,
     Crash,
+    Tool,
+    Mcp,
+    ProviderError,
+    Disconnect,
+}
+
+impl Scenario {
+    fn uses_tool(self) -> bool {
+        matches!(self, Self::Tool | Self::Mcp)
+    }
+    fn requires_probe(self) -> bool {
+        matches!(self, Self::Crash | Self::ProviderError | Self::Disconnect)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -38,6 +53,8 @@ pub struct Config {
     pub concurrency: usize,
     pub first_token_ms: u64,
     pub chunk_ms: u64,
+    pub chunk_bytes: usize,
+    pub reply_bytes: usize,
     pub scenario: Scenario,
 }
 
@@ -71,7 +88,7 @@ impl Script {
         let probe = body["stream"] == true
             && body["input"].as_array()?.last()?["content"][0]["text"] == PROBE;
         if probe {
-            if scenario != Scenario::Crash {
+            if !scenario.requires_probe() {
                 return None;
             }
             let mut counters = self.counters.lock().ok()?;
@@ -79,23 +96,35 @@ impl Script {
                 return None;
             }
             counters.probes += 1;
+            let mut data = protocol::stream(model, 0, 1, Config::default(), false);
+            if scenario == Scenario::Disconnect {
+                // Valid HTTP EOF immediately after the first partial delta.
+                // The missing SSE completion is what the client must detect.
+                data = data.split_inclusive("\n\n").take(3).collect();
+            }
             return Some(Response {
-                data: protocol::stream(model, 0, 1),
-                hold: true,
+                data,
+                hold: scenario == Scenario::Crash,
+                provider_error: scenario == Scenario::ProviderError,
                 ..Default::default()
             });
         }
-        let (session, turn) = protocol::identify(body, config.history_bytes)?;
+        let (session, turn, returned) = protocol::identify(body, config)?;
         if session > config.sessions || turn > config.turns {
             return None;
         }
         {
             let mut counters = self.counters.lock().ok()?;
             let count = counters.counts.entry(prompt(session)).or_default();
-            if turn != *count + 1 {
+            let expected = if scenario.uses_tool() {
+                (turn - 1) * 2 + usize::from(returned)
+            } else {
+                turn - 1
+            };
+            if *count != expected {
                 return None;
             }
-            *count = turn;
+            *count += 1;
         }
         let target = session == 1 && turn == config.turns;
         let extra = match scenario {
@@ -103,10 +132,17 @@ impl Script {
             _ => 0,
         };
         Some(Response {
-            data: protocol::stream(model, session, turn),
+            data: protocol::stream(
+                model,
+                session,
+                turn,
+                config,
+                scenario.uses_tool() && !returned,
+            ),
             first_ms: config.first_token_ms + extra,
             chunk_ms: config.chunk_ms,
             hold: target && scenario == Scenario::Cancel,
+            provider_error: false,
         })
     }
 
@@ -123,9 +159,11 @@ impl Script {
             .counters
             .into_inner()
             .map_err(|_| io::Error::other("replay worker failed"))?;
+        let tools = self.config.scenario.uses_tool();
+        let requests_per_session = self.config.turns * if tools { 2 } else { 1 };
         if c.counts.len() != self.config.sessions
-            || c.counts.values().any(|&n| n != self.config.turns)
-            || c.probes != usize::from(self.config.scenario == Scenario::Crash)
+            || c.counts.values().any(|&n| n != requests_per_session)
+            || c.probes != usize::from(self.config.scenario.requires_probe())
         {
             return Err(io::Error::other(format!(
                 "incomplete replay: expected {} sessions × {} turns, got {:?} and {} probe(s)",
@@ -136,6 +174,7 @@ impl Script {
             "requests": c.counts.values().sum::<usize>() + c.probes,
             "by_session": c.counts,
             "probes":c.probes,
+            "tool_calls": if tools {self.config.sessions*self.config.turns} else {0},
             "max_connections":self.peak.into_inner(),
             "unknown": 0,
             "rewrite_misses": 0
@@ -156,7 +195,9 @@ fn listen(listener: TcpListener, script: &Script, stop: &AtomicBool) -> io::Resu
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            if script.config.concurrency <= 1 && script.config.scenario == Scenario::Normal {
+            if script.config.concurrency <= 1
+                && !matches!(script.config.scenario, Scenario::Cancel | Scenario::Crash)
+            {
                 script.serve(socket, stop)?;
                 continue;
             }

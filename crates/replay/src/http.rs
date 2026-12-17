@@ -65,11 +65,11 @@ pub struct Response {
     pub first_ms: u64,
     pub chunk_ms: u64,
     pub hold: bool,
+    pub provider_error: bool,
 }
 
 // A failed trial or Ctrl-C must not wait for a long synthetic delay.
-fn pause(ms: u64, stop: &AtomicBool) -> io::Result<()> {
-    let end = Instant::now() + Duration::from_millis(ms);
+fn wait_until(end: Instant, stop: &AtomicBool) -> io::Result<()> {
     while let Some(left) = end.checked_duration_since(Instant::now()) {
         if stop.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -127,6 +127,14 @@ pub fn serve(
             return Err(error);
         }
     };
+    if response.provider_error {
+        let body=serde_json::json!({"error":{"message":super::PROVIDER_ERROR,"type":"invalid_request_error"}}).to_string();
+        return write!(
+            socket,
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         response.data.len()
@@ -135,19 +143,14 @@ pub fn serve(
     if response.first_ms == 0 && response.chunk_ms == 0 && !response.hold {
         return socket.write_all(response.data.as_bytes());
     }
-    let mut first = true;
+    // Anchor all deltas to one monotonic clock so timer overshoot on one
+    // chunk does not accumulate throughout the stream.
+    let mut due = Instant::now() + Duration::from_millis(response.first_ms);
     for event in response.data.split_inclusive("\n\n") {
         let delta = event.starts_with("event: response.output_text.delta\n");
         if delta {
-            pause(
-                if first {
-                    response.first_ms
-                } else {
-                    response.chunk_ms
-                },
-                stop,
-            )?;
-            first = false;
+            wait_until(due, stop)?;
+            due += Duration::from_millis(response.chunk_ms);
         }
         socket.write_all(event.as_bytes())?;
         if delta && response.hold {

@@ -435,3 +435,69 @@ fn concurrent_waves_route_text_and_recover_only_the_failed_server() {
     }
     assert!(overlapped);
 }
+
+#[test]
+#[ignore = "requires Codex CLI on PATH"]
+fn workloads_validate_paced_text_tools_and_expected_failures() {
+    let tmp = Scratch::new().unwrap();
+    let dir = tmp.path().join("workloads");
+    let summary = live(
+        &dir,
+        &[
+            "--suite",
+            "workloads",
+            "--sessions",
+            "1",
+            "--turns",
+            "2",
+            "--strategy",
+            "shared,per-turn",
+        ],
+    );
+    let samples = lines(&dir.join("samples.jsonl"));
+    let trials = lines(&dir.join("trials.jsonl"));
+    assert_eq!(trials.len(), 14);
+    assert_eq!(samples.len(), 28);
+    for (trial, row) in trials.iter().zip(summary["strategies"].as_array().unwrap()) {
+        let n = trial["case_id"].as_u64().unwrap() as usize;
+        let plan = &summary["plans"][n - 1];
+        let case = plan["scenario"].as_str().unwrap();
+        let rows: Vec<_> = samples
+            .iter()
+            .filter(|s| s["case_id"] == trial["case_id"] && s["strategy"] == trial["strategy"])
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let w = &row["workload"];
+        assert_eq!(w["requests"], trial["replay"]["requests"]);
+        match case {
+            "text" => assert_eq!(w["requests"], 2),
+            "long-context" => assert_eq!(plan["history"], "long"),
+            "stream" => {
+                assert_eq!(w["bytes"], 1024);
+                for sample in rows {
+                    assert!(sample["first_text_ms"].as_f64().unwrap() >= 75.);
+                    assert_eq!(sample["stream"]["bytes"], 512);
+                    assert!(sample["stream"]["deltas"].as_u64().unwrap() >= 2);
+                    assert!(sample["turn_complete_ms"].as_f64().unwrap() >= 225.);
+                }
+            }
+            "mcp" | "tool" => {
+                assert_eq!(trial["replay"]["tool_calls"], 2);
+                assert_eq!(w["tool"]["n"], 2);
+                assert_eq!(w["requests"], 4);
+                assert!(rows.iter().all(|s| s["stream"]["tool_ms"].is_number()));
+            }
+            "provider-error" | "disconnect" => {
+                assert_eq!(trial["replay"]["probes"], 1);
+                assert_eq!(trial["fault"]["pid"], rows[0]["pid"]);
+                assert_eq!(w["requests"], 3);
+                assert_eq!(w["recovery"]["n"], 1);
+                assert!(
+                    trial["fault"]["failure_ms"].as_f64().unwrap()
+                        >= trial["fault"]["detection_ms"].as_f64().unwrap()
+                );
+            }
+            _ => panic!("unexpected case {case}"),
+        }
+    }
+}

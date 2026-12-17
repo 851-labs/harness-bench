@@ -65,6 +65,17 @@ struct IdleRow {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+struct WorkloadRow {
+    stream: Latencies,
+    tool: Latencies,
+    detection: Latencies,
+    recovery: Latencies,
+    bytes: usize,
+    deltas: usize,
+    requests: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 struct ParallelRow {
     first_text: Latencies,
     peer_first_text: Latencies,
@@ -128,6 +139,8 @@ struct Row {
     idle: Option<IdleRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parallel: Option<ParallelRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workload: Option<WorkloadRow>,
     strategy: Strategy,
     trials: usize,
     initial_first_text: Latencies,
@@ -145,7 +158,7 @@ struct Row {
 }
 
 impl Row {
-    fn aggregate(strategy: Strategy, trials: &[Trial]) -> Self {
+    fn aggregate(suite: Suite, strategy: Strategy, trials: &[Trial]) -> Self {
         let runs: Vec<_> = trials
             .iter()
             .filter(|trial| trial.strategy == strategy)
@@ -189,6 +202,24 @@ impl Row {
             case_id: runs[0].case_id,
             idle,
             parallel: ParallelRow::aggregate(&runs),
+            workload: (suite == Suite::Workloads).then(|| WorkloadRow {
+                stream: Latencies::from(samples().map(|s| s.stream.duration_ms)),
+                tool: Latencies::from(samples().filter_map(|s| s.stream.tool_ms)),
+                detection: Latencies::from(
+                    runs.iter()
+                        .filter_map(|t| t.fault.as_ref().map(|p| p.detection_ms)),
+                ),
+                recovery: Latencies::from(
+                    runs.iter()
+                        .filter_map(|t| t.fault.as_ref().map(|p| p.recovery_ms)),
+                ),
+                bytes: samples().map(|s| s.stream.bytes).sum(),
+                deltas: samples().map(|s| s.stream.deltas).sum(),
+                requests: runs
+                    .iter()
+                    .filter_map(|r| r.replay["requests"].as_u64())
+                    .sum(),
+            }),
             strategy,
             trials: runs.len(),
             initial_first_text: Latencies::from(
@@ -237,7 +268,21 @@ fn show(summary: &Summary) {
             if let Some(plan) = summary.plans.iter().find(|p| p.case_id == row.case_id) {
                 println!("\nCase {} · {}", plan.case_id, plan.label());
             }
-            if row.parallel.is_some() {
+            if row.workload.is_some() {
+                println!(
+                    "{:<15} {:>8} {:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>9} {:>8}",
+                    "Strategy",
+                    "First",
+                    "Follow-up",
+                    "Stream",
+                    "Calls",
+                    "Tool",
+                    "Detect",
+                    "Recover",
+                    "Requests",
+                    "Max MiB"
+                );
+            } else if row.parallel.is_some() {
                 println!(
                     "{:<15} {:>8} {:>8} {:>8} {:>8} {:>8} {:>7} {:>8} {:>9} {:>9}",
                     "Strategy",
@@ -278,6 +323,22 @@ fn show(summary: &Summary) {
                     "End MiB"
                 );
             }
+        }
+        if let Some(w) = &row.workload {
+            println!(
+                "{:<15} {:>8} {:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>9} {:>8}",
+                row.strategy.name(),
+                cell(row.initial_first_text.median_ms),
+                cell(row.follow_up_first_text.median_ms),
+                cell(w.stream.median_ms),
+                w.tool.n,
+                cell(w.tool.median_ms),
+                cell(w.detection.median_ms),
+                cell(w.recovery.median_ms),
+                w.requests,
+                cell(row.median_max_sampled_mib)
+            );
+            continue;
         }
         if let Some(p) = &row.parallel {
             println!(
@@ -327,6 +388,15 @@ fn show(summary: &Summary) {
         );
     }
     if summary
+        .strategies
+        .first()
+        .is_some_and(|s| s.workload.is_some())
+    {
+        println!(
+            "\nTimes are median ms. Stream spans first to last delta. Tool is reported by Codex."
+        );
+        println!("Detect and Recover cover the fault probe. Calls and HTTP requests are totals.");
+    } else if summary
         .strategies
         .first()
         .is_some_and(|s| s.parallel.is_some())
@@ -447,9 +517,11 @@ impl Output {
     }
 
     pub fn summarize(&mut self, plan: &Plan, trials: &[Trial]) {
-        self.summary
-            .strategies
-            .extend(plan.strategies.iter().map(|&s| Row::aggregate(s, trials)));
+        self.summary.strategies.extend(
+            plan.strategies
+                .iter()
+                .map(|&s| Row::aggregate(plan.suite, s, trials)),
+        );
     }
 
     pub fn finish(self) -> Result<()> {

@@ -65,6 +65,21 @@ enabled = false
     pub fn command(&self, executable: &Path) -> Command {
         isolated(executable, self.home.path())
     }
+
+    pub fn enable_mock_mcp(&self) -> Result<()> {
+        use std::io::Write;
+        let mut config = fs::OpenOptions::new()
+            .append(true)
+            .open(self.home.path().join(".codex/config.toml"))?;
+        let executable = serde_json::to_string(&std::env::current_exe()?)?;
+        writeln!(
+            config,
+            "\n[mcp_servers.{}]\ncommand = {executable}\nargs = [\"{}\"]\nrequired = true",
+            harness_bench_replay::tool::SERVER,
+            crate::mock_mcp::ARG
+        )?;
+        Ok(())
+    }
 }
 
 fn isolated(executable: &Path, home: &Path) -> Command {

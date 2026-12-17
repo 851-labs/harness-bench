@@ -32,7 +32,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
         }
     }
 
-    async fn send(&mut self, body: Value) -> Result<()> {
+    pub async fn send(&mut self, body: Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(&body)?;
         bytes.push(b'\n');
         self.writer.write_all(&bytes).await?;
@@ -63,7 +63,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
         let body: Value = serde_json::from_slice(&line).context("invalid app-server JSON")?;
         if let Some(method) = body["method"].as_str() {
             ensure!(
-                body.get("id").is_none(),
+                body.get("id").is_none() || method == "item/tool/call",
                 "unexpected Codex server request {method}"
             );
         } else {
@@ -106,8 +106,17 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                 if let Some(name) = frame.body["method"].as_str() {
                     if matches!(
                         name,
-                        "item/agentMessage/delta" | "turn/completed" | "thread/closed" | "error"
-                    ) {
+                        "item/agentMessage/delta"
+                            | "turn/completed"
+                            | "thread/closed"
+                            | "error"
+                            | "item/tool/call"
+                    ) || (name == "item/completed"
+                        && matches!(
+                            frame.body["params"]["item"]["type"].as_str(),
+                            Some("dynamicToolCall" | "mcpToolCall")
+                        ))
+                    {
                         self.pending.push_back(frame);
                     }
                     continue;

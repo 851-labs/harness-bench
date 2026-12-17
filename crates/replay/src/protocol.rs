@@ -1,4 +1,6 @@
-//! The subset of the Responses API used by the text-only lifecycle workload.
+//! The Responses API subset used by the scripted text and tool workloads.
+
+use super::{Config, Scenario, tool};
 
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -34,9 +36,36 @@ pub fn answer(session: usize, turn: usize) -> String {
     format!("harness-bench session={session:04} turn={turn:04}")
 }
 
+pub fn text(session: usize, turn: usize, reply_bytes: usize) -> String {
+    let mut value = answer(session, turn);
+    if reply_bytes > value.len() {
+        value.push_str(&" abcdefghijklmnop".repeat((reply_bytes - value.len()).div_ceil(17)));
+        value.truncate(reply_bytes);
+        if value.ends_with(' ') {
+            value.pop();
+            value.push('.');
+        }
+    }
+    value
+}
+
+#[derive(PartialEq, Eq)]
+enum Stage {
+    Empty,
+    Called,
+    Returned,
+}
+
 /// Reconstruct the turn from the transcript. In particular, an empty history
 /// on a resumed thread must never produce the expected follow-up answer.
-pub fn identify(body: &Value, history_bytes: usize) -> Option<(usize, usize)> {
+pub fn identify(body: &Value, config: Config) -> Option<(usize, usize, bool)> {
+    let history_bytes = config.history_bytes;
+    let use_tool = config.scenario.uses_tool();
+    let mcp = config.scenario == Scenario::Mcp;
+    let mut stage = Stage::Empty;
+    if use_tool && !tool::advertised(body, mcp) {
+        return None;
+    }
     if body["stream"] != true {
         return None;
     }
@@ -68,30 +97,67 @@ pub fn identify(body: &Value, history_bytes: usize) -> Option<(usize, usize)> {
                     return None;
                 }
                 prompts += 1;
+                stage = Stage::Empty;
             }
             Some("assistant") => {
                 let parts = item["content"].as_array()?;
-                let text = parts
+                let actual = parts
                     .iter()
                     .map(|p| p["text"].as_str())
                     .collect::<Option<String>>()?;
                 replies += 1;
-                if replies != prompts || text != answer(session?, replies) {
+                if replies != prompts
+                    || actual != text(session?, replies, config.reply_bytes)
+                    || (use_tool && stage != Stage::Returned)
+                {
                     return None;
                 }
             }
-            _ => {}
+            _ => match item["type"].as_str() {
+                Some("function_call") => {
+                    if !use_tool
+                        || prompts != replies + 1
+                        || stage != Stage::Empty
+                        || !tool::valid_call(item, session?, prompts, mcp)
+                    {
+                        return None;
+                    }
+                    stage = Stage::Called;
+                }
+                Some("function_call_output") => {
+                    if !use_tool
+                        || prompts != replies + 1
+                        || stage != Stage::Called
+                        || !tool::valid_result(item, session?, prompts)
+                    {
+                        return None;
+                    }
+                    stage = Stage::Returned;
+                }
+                _ => {}
+            },
         }
     }
-    (prompts == replies + 1).then_some((session?, prompts))
+    (prompts == replies + 1 && stage != Stage::Called).then_some((
+        session?,
+        prompts,
+        stage == Stage::Returned,
+    ))
 }
 
-/// Emit two deltas without sleeps. IDs are unique within a trial and stable
-/// across policies, so streaming clients get the same work on every run.
-pub fn stream(model: &str, session: usize, turn: usize) -> String {
-    let id = format!("resp_{session}_{turn}");
-    let item_id = format!("msg_{session}_{turn}");
-    let text = answer(session, turn);
+/// Deterministic event bytes. HTTP handles pacing separately.
+pub fn stream(model: &str, session: usize, turn: usize, config: Config, call: bool) -> String {
+    let id = if call {
+        format!("resp_tool_{session}_{turn}")
+    } else {
+        format!("resp_{session}_{turn}")
+    };
+    let item_id = if call {
+        format!("fc_{session}_{turn}")
+    } else {
+        format!("msg_{session}_{turn}")
+    };
+    let text = text(session, turn, config.reply_bytes);
     let mut output = String::new();
     let mut emit = |event: Value| {
         let name = event["type"].as_str().unwrap();
@@ -101,23 +167,53 @@ pub fn stream(model: &str, session: usize, turn: usize) -> String {
         "type": "response.created",
         "response": {"id": id, "object": "response", "model": model, "status": "in_progress", "output": []}
     }));
-    let mut item = json!({
-        "id": item_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []
-    });
+    let mut item = if call {
+        let mut item = json!({"type":"function_call","id":item_id,"name":tool::NAME,
+            "call_id":tool::call_id(session,turn), "arguments":"", "status":"in_progress"});
+        if config.scenario == Scenario::Mcp {
+            item["namespace"] = json!(tool::NAMESPACE);
+        }
+        item
+    } else {
+        json!({
+            "id": item_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []
+        })
+    };
     emit(json!({"type":"response.output_item.added", "output_index":0, "item":item}));
-    let (first, second) = text.split_at(16);
-    for delta in [first, second] {
+    if call {
+        let args = tool::arguments(session, turn).to_string();
+        emit(
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":item_id,"delta":args}),
+        );
+        emit(
+            json!({"type":"response.function_call_arguments.done","output_index":0,"item_id":item_id,"arguments":args}),
+        );
+        item["arguments"] = json!(args);
+    } else {
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let size = if config.chunk_bytes > 0 {
+                config.chunk_bytes
+            } else if rest.len() == text.len() {
+                16
+            } else {
+                rest.len()
+            };
+            // All generated text is ASCII.
+            let (delta, tail) = rest.split_at(size.min(rest.len()));
+            rest = tail;
+            emit(json!({
+                "type":"response.output_text.delta", "item_id":item_id,
+                "output_index":0, "content_index":0, "delta":delta
+            }));
+        }
         emit(json!({
-            "type":"response.output_text.delta", "item_id":item_id,
-            "output_index":0, "content_index":0, "delta":delta
+            "type":"response.output_text.done", "item_id":item_id,
+            "output_index":0, "content_index":0, "text":text
         }));
+        item["content"] = json!([{"type":"output_text", "text":text, "annotations":[]}]);
     }
-    emit(json!({
-        "type":"response.output_text.done", "item_id":item_id,
-        "output_index":0, "content_index":0, "text":text
-    }));
     item["status"] = json!("completed");
-    item["content"] = json!([{"type":"output_text", "text":text, "annotations":[]}]);
     emit(json!({"type":"response.output_item.done", "output_index":0, "item":item}));
     emit(json!({
         "type":"response.completed",
@@ -143,9 +239,27 @@ mod tests {
     fn history_is_checked_even_when_the_session_marker_matches() {
         let mut body = json!({"stream":true, "input":[user(&input(3, 1, 16384)),
             {"role":"assistant","content":[{"text":answer(3,1)}]},user(&prompt(3))]});
-        assert_eq!(identify(&body, 16384), Some((3, 2)));
+        assert_eq!(
+            identify(
+                &body,
+                Config {
+                    history_bytes: 16384,
+                    ..Default::default()
+                }
+            ),
+            Some((3, 2, false))
+        );
         body["input"][0] = user(&input(3, 1, 16383));
-        assert_eq!(identify(&body, 16384), None);
+        assert_eq!(
+            identify(
+                &body,
+                Config {
+                    history_bytes: 16384,
+                    ..Default::default()
+                }
+            ),
+            None
+        );
     }
 
     #[test]
@@ -155,34 +269,100 @@ mod tests {
             {"role":"assistant","content":[{"type":"output_text","text":answer(3,1)}]},
             user(&prompt(3))
         ]});
-        assert_eq!(identify(&body, 0), Some((3, 2)));
+        assert_eq!(identify(&body, Config::default()), Some((3, 2, false)));
         body["input"][3] = user(&prompt(2));
-        assert_eq!(identify(&body, 0), None);
+        assert_eq!(identify(&body, Config::default()), None);
         body["input"][3] = user(&prompt(3));
         body["input"][2]["content"][0]["text"] = json!(answer(3, 2));
-        assert_eq!(identify(&body, 0), None);
+        assert_eq!(identify(&body, Config::default()), None);
         body["input"].as_array_mut().unwrap().remove(2);
-        assert_eq!(identify(&body, 0), None);
+        assert_eq!(identify(&body, Config::default()), None);
     }
 
     #[test]
     fn unrelated_text_cannot_match_a_marker_earlier_in_the_transcript() {
         let mut body = json!({"stream":true, "input":[user(&prompt(1)), user("unrelated text")]});
-        assert_eq!(identify(&body, 0), None);
+        assert_eq!(identify(&body, Config::default()), None);
         body["input"].as_array_mut().unwrap().pop();
         body["input"][0]["content"]
             .as_array_mut()
             .unwrap()
             .push(json!({"text":"extra"}));
-        assert_eq!(identify(&body, 0), None);
+        assert_eq!(identify(&body, Config::default()), None);
         body["input"] = json!([user(&prompt(1))]);
         body["stream"] = json!(false);
-        assert_eq!(identify(&body, 0), None);
+        assert_eq!(identify(&body, Config::default()), None);
+    }
+
+    #[test]
+    fn verifies_tool_routing_result_and_order() {
+        for scenario in [Scenario::Tool, Scenario::Mcp] {
+            let mcp = scenario == Scenario::Mcp;
+            let config = Config {
+                scenario,
+                ..Default::default()
+            };
+            let echo = json!({"name":tool::NAME,"type":"function"});
+            let available = if mcp {
+                json!({"name":tool::NAMESPACE,"type":"namespace","tools":[echo]})
+            } else {
+                echo
+            };
+            let mut request = json!({"stream":true,"tools":[available],"input":[user(&prompt(1))]});
+            assert_eq!(identify(&request, config), Some((1, 1, false)));
+            let mut call = json!({"type":"function_call","call_id":"call_1_1","name":tool::NAME,"arguments":tool::arguments(1,1).to_string()});
+            if mcp {
+                call["namespace"] = json!(tool::NAMESPACE);
+            }
+            request["input"].as_array_mut().unwrap().push(call);
+            assert!(identify(&request, config).is_none());
+            let output = if mcp {
+                json!([{"type":"input_text","text":tool::result(1,1)}])
+            } else {
+                json!(tool::result(1, 1))
+            };
+            request["input"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"function_call_output","call_id":"call_1_1","output":output}));
+            assert_eq!(identify(&request, config), Some((1, 1, true)));
+            assert!(identify(&request, Config::default()).is_none());
+            for (i, field, wrong) in [
+                (1, "call_id", "wrong"),
+                (1, "name", "different"),
+                (1, "arguments", "{}"),
+                (2, "call_id", "other"),
+                (2, "output", "wrong result"),
+            ] {
+                let mut invalid = request.clone();
+                invalid["input"][i][field] = json!(wrong);
+                assert!(identify(&invalid, config).is_none(), "{field}");
+            }
+        }
+    }
+
+    #[test]
+    fn configurable_chunks_preserve_every_byte() {
+        let config = Config {
+            reply_bytes: 513,
+            chunk_bytes: 32,
+            ..Default::default()
+        };
+        let events = stream("test", 1, 1, config, false);
+        let chunks: Vec<_> = events
+            .lines()
+            .filter_map(|s| s.strip_prefix("data: "))
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .filter_map(|event| event["delta"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(chunks.len(), 17);
+        assert_eq!(chunks.last().unwrap().len(), 1);
+        assert_eq!(chunks.concat(), text(1, 1, 513));
     }
 
     #[test]
     fn stream_contains_matching_deltas_and_output() {
-        let events: Vec<Value> = stream("model", 8, 4)
+        let events: Vec<Value> = stream("model", 8, 4, Config::default(), false)
             .lines()
             .filter_map(|l| l.strip_prefix("data: "))
             .map(|s| serde_json::from_str(s).unwrap())

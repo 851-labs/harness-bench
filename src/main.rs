@@ -3,11 +3,13 @@ mod concurrency;
 mod environment;
 mod idle;
 mod memory;
+mod mock_mcp;
 mod plan;
 mod policy;
 mod report;
 mod scratch;
 mod trial;
+mod workload;
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -18,6 +20,12 @@ use plan::Plan;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == mock_mcp::ARG)
+    {
+        return Ok(mock_mcp::serve()?);
+    }
     match cli::parse() {
         Action::Print(text) => {
             println!("{text}");

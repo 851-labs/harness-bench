@@ -22,11 +22,11 @@ The Codex unload delay is set to zero for all strategies. Only `shared-evict` ex
 
 ## Local replay
 
-Each trial starts a Rust worker thread on a fresh `127.0.0.1` port before timing begins. Codex sends one HTTP POST to `/v1/responses` per turn. The server accepts length-delimited JSON, emits a server-sent event stream with two text deltas and closes the connection. There is no artificial delay. The token counts are placeholders. The server supports the text workload only, without recorded sessions, tools, WebSockets or other provider formats.
+Each trial starts a Rust worker thread on a fresh `127.0.0.1` port before timing begins. In the lifecycle suite Codex sends one HTTP POST to `/v1/responses` per turn. The server accepts length-delimited JSON, emits a server-sent event stream and closes the connection. The default lifecycle response has two text deltas with no artificial delay. The token counts are placeholders. The [workloads suite](workloads.md) adds paced text, tools and provider failures. The server uses the Responses API over HTTP and has no live model fallback.
 
-Each session repeats a single prompt such as `replay:harness-bench-0003`. The prompt omits the turn number. The server reconstructs it from the transcript, checks each earlier answer against the session and its position, and checks that the next turn matches its own request count. For example, the second request must carry the first reply, `harness-bench session=0003 turn=0001`. A fresh thread with a missing history cannot pass as a resume.
+In the default case each session repeats a single prompt such as `replay:harness-bench-0003`. The prompt omits the turn number. The server reconstructs it from the transcript, checks each earlier answer against the session and its position, and checks that the next turn matches its own request count. For example, the second request must carry the first reply, `harness-bench session=0003 turn=0001`. A fresh thread with a missing history cannot pass as a resume.
 
-The manifest identifies this implementation as `rust-responses-v2`. Local HTTP and stream handling are inside the timed part of a turn. Compare results within one replay version. The earlier Bun/ADEMark and Rust v1 implementations used different HTTP handling.
+The manifest identifies this implementation as `rust-responses-v3`. Local HTTP and stream handling are inside the timed part of a turn. Compare results within one replay version. Earlier Bun/ADEMark and Rust versions used different HTTP handling or replay features.
 
 ## Timing and memory
 
@@ -58,12 +58,12 @@ The runner (including its replay thread) and descendants of each launched PID ar
 
 ## Validation and isolation
 
-Codex processes start with a restricted environment and temporary `HOME`, `CODEX_HOME`, and working directory. The configuration selects the replay provider, disables plugins and apps, and uses read-only threads. The runner checks the selected provider before submitting text. No model login is required. These controls isolate ordinary local runs, but are not an OS network sandbox. Use trusted executables.
+Codex processes start with a restricted environment and temporary `HOME`, `CODEX_HOME`, and working directory. The configuration selects the replay provider, disables plugins, apps and shell snapshots, and uses read-only threads. The runner checks the selected provider before submitting text. No model login is required. These controls isolate ordinary local runs, but are not an OS network sandbox. Use trusted executables.
 
 Every prompt must return the correct text for its thread and turn. Unexpected server requests, protocol errors, timeouts, failed turns, mismatched IDs and incorrect replay counts fail the run. The runner stops the replay worker and checks every session's request count before appending a trial to the JSONL outputs. The summary appears atomically after all trials succeed.
 
-If a run fails, inspect the error and the last completed trial. Use a new output directory for the retry. To reproduce one failure, pass only its strategy, set `--repeats 1`, and keep the session, workspace and turn counts unchanged.
+If a run fails, inspect the error and the last completed trial. Use a new output directory for the retry. To reproduce one failure, pass only its strategy, set `--repeats 1`, and keep the settings shown for the failed case in the manifest, including suite, scenario, history and replay delays.
 
 ## Interpretation
 
-These tests isolate a local harness under a small controlled workload. They deliberately leave out model inference, real tools, concurrent streaming, user interfaces and MCP servers. To evaluate an idle policy for a particular application, measure that application's background tools and the distribution of time between prompts as well.
+The lifecycle suite isolates serial prompts. Use the [idle](idle.md), [concurrency](concurrency.md) and [workloads](workloads.md) suites to vary these conditions. None of the suites measure model inference or a desktop UI. To evaluate an idle policy for a particular application, measure that application's background tools and the distribution of time between prompts as well.

@@ -13,11 +13,13 @@ use tokio::time::timeout;
 use crate::environment::{PROVIDER, TrialEnv};
 use crate::idle::{Idle, Point};
 use crate::memory;
-use crate::plan::{Plan, Suite};
+use crate::plan::{Plan, Scenario, Suite};
 use crate::policy::{Release, Strategy};
+use crate::workload::{self, Probe, Stream};
 
 #[derive(Debug, Serialize)]
 pub struct Sample {
+    pub stream: Stream,
     pub case_id: usize,
     pub repeat: usize,
     pub strategy: Strategy,
@@ -43,6 +45,8 @@ pub struct Sample {
 
 #[derive(Serialize)]
 pub struct Trial {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<Probe>,
     pub case_id: usize,
     pub repeat: usize,
     pub strategy: Strategy,
@@ -80,6 +84,7 @@ struct Runner<'a> {
     // Front is the least recently used loaded thread. IDs in threads
     // survive unloading and process exit.
     loaded: VecDeque<usize>,
+    fault: Option<Probe>,
 }
 
 impl Runner<'_> {
@@ -117,16 +122,50 @@ impl Runner<'_> {
             }
             let thread = &mut self.threads[session - 1];
             let before = Instant::now();
-            *thread = Some(client.open(cwd, PROVIDER, thread.as_deref()).await?);
+            *thread = Some(
+                client
+                    .open_with(
+                        cwd,
+                        PROVIDER,
+                        thread.as_deref(),
+                        workload::registration(self.plan.scenario),
+                    )
+                    .await?,
+            );
             thread_open_ms = Some(ms(before.elapsed()));
         }
         let thread_id = self.threads[session - 1]
             .as_deref()
             .context("missing thread")?;
         let pid = client.pid().context("missing Codex process")?;
-        let reply = client.turn(thread_id, &prompt).await?;
+        let probe = if session == 1 && turn == 1 && self.plan.scenario.fault() {
+            Some(
+                workload::probe(client, cwd, self.plan.scenario)
+                    .await
+                    .context("validating expected failure")?,
+            )
+        } else {
+            None
+        };
+        let reply = client
+            .turn_with(
+                thread_id,
+                &prompt,
+                workload::expected(self.plan.scenario, session, turn),
+            )
+            .await?;
+        let mut excluded_ms = 0.;
+        if let Some((mut probe, failed)) = probe {
+            ensure!(
+                probe.pid == pid && client.pid() == Some(pid),
+                "worker changed during recovery"
+            );
+            probe.recovery_ms = ms(reply.first_at.duration_since(failed));
+            excluded_ms = probe.excluded_ms;
+            self.fault = Some(probe);
+        }
         ensure!(
-            reply.text == replay::answer(session, turn),
+            reply.text == replay::text(session, turn, self.plan.reply_bytes),
             "unexpected reply for session {session}, turn {turn}. Check replay routing and restored history"
         );
 
@@ -163,6 +202,7 @@ impl Runner<'_> {
         };
 
         Ok(Sample {
+            stream: Stream::from(&reply),
             case_id: self.plan.case_id,
             loaded_threads: self.loaded.len(),
             evicted_session,
@@ -177,8 +217,9 @@ impl Runner<'_> {
             pid,
             server_start_ms,
             thread_open_ms,
-            first_text_ms: blocked_ms + ms(reply.first_at.duration_since(started)),
-            turn_complete_ms: blocked_ms + ms(reply.completed_at.duration_since(started)),
+            first_text_ms: blocked_ms + ms(reply.first_at.duration_since(started)) - excluded_ms,
+            turn_complete_ms: blocked_ms + ms(reply.completed_at.duration_since(started))
+                - excluded_ms,
             release_ms,
             servers,
             server_bytes,
@@ -266,10 +307,14 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
     if plan.suite == Suite::Concurrency {
         return crate::concurrency::run(plan, repeat, strategy, binary).await;
     }
-    let replay = Replay::with_history(plan.sessions, plan.turns, plan.history.bytes())
-        .context("starting local replay server")?;
+    let replay = Replay::configured(plan.replay()).context("starting local replay server")?;
+    let env = TrialEnv::new(&replay.base_url(), plan.workspaces)?;
+    if plan.scenario == Scenario::Mcp {
+        env.enable_mock_mcp()?;
+    }
     let mut runner = Runner {
-        env: TrialEnv::new(&replay.base_url(), plan.workspaces)?,
+        env,
+        fault: None,
         binary,
         strategy,
         repeat,
@@ -314,6 +359,7 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
     let shutdown_ms = ms(start.elapsed());
     let stats = replay.finish().context("validating replay")?;
     Ok(Trial {
+        fault: runner.fault,
         parallel: None,
         case_id: plan.case_id,
         idle,
