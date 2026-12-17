@@ -1,6 +1,6 @@
 # Publish a benchmark
 
-The [benchmark site](https://harness-bench.851.workers.dev/) uses TanStack Start to turn one [JSON export](../site/benchmarks.json) into static HTML. Each comparison has its own link. Cloudflare Workers serves the pages, the Inter font and the original export. JavaScript adds a copy button to each command.
+The [benchmark site](https://harness-bench.851.workers.dev/) uses TanStack Start to turn one [JSON export](../site/benchmarks.json) into static HTML. Each comparison has its own link. Cloudflare Workers serves the pages, the Inter font and the original export. The menus work as ordinary links. JavaScript adds keyboard shortcuts and a copy button for each command.
 
 ## Reproduce the baseline
 

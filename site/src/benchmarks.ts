@@ -48,7 +48,7 @@ const harnesses: Record<string, string> = {
   codex: "Codex", claude: "Claude Code", opencode: "OpenCode",
 };
 const scenarios: Record<string, string> = {
-  steady: "Steady", "head-of-line": "Slow peer", cancel: "Cancellation", crash: "Crash recovery",
+  steady: "Steady load", "head-of-line": "Slow peer", cancel: "Cancellation", crash: "Process crash",
   text: "Short text", stream: "Paced stream", "long-context": "Long context", tool: "Dynamic tool",
   mcp: "MCP tool", "provider-error": "Provider error", disconnect: "Disconnect",
 };
@@ -65,7 +65,7 @@ const metrics = {
   first: ["First prompt", "ms", r => r.initial_first_text.median_ms,
     "Median time to the first text of each conversation, including any process launch."],
   follow: ["Follow-up latency", "ms", r => r.follow_up_first_text.median_ms,
-    "Median time to first text on a follow-up, including any restart or resume."],
+    "Median time to first text on a follow-up prompt, including any restart or resume."],
   p95: ["Follow-up p95", "ms", r => r.follow_up_first_text.p95_ms,
     "95th percentile of follow-up latency. At least 20 observations are required."],
   peak: ["Peak memory", "MiB", r => r.median_max_sampled_mib,
