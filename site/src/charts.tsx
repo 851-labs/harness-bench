@@ -1,6 +1,6 @@
 import { anchor, format, groups, harnesses, measure, metrics, strategies, strategyKeys, suites } from "./benchmarks";
 import type { Group, Metric } from "./benchmarks";
-import { Unit } from "./comparison";
+import { MetricName, Value } from "./comparison";
 import { Arrow } from "./navigation";
 
 type Chart = { group: Group; metric: Metric };
@@ -78,7 +78,7 @@ function Scenarios({ cases }: { cases: Group[] }) {
                 <th scope="row">
                   <a href={"#" + anchor(g)}>
                     <span>{g.label}</span>
-                    <span>{data.title} <Unit data={data} /></span>
+                    <span><MetricName data={data} /></span>
                   </a>
                 </th>
                 {values.map((v, i) => v == null
@@ -89,7 +89,7 @@ function Scenarios({ cases }: { cases: Group[] }) {
                         <svg width="100%" height="8" aria-hidden="true">
                           <rect width={(max ? v / max * 100 : 0) + "%"} height="8" rx="2" />
                         </svg>
-                        {format(v)}
+                        <Value text={format(v)} unit={data.unit} />
                       </div>
                     </td>
                   ))}

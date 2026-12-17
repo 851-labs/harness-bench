@@ -1,13 +1,13 @@
 import { anchor, groups, href, measure, strategies, strategyKeys, suites } from "./benchmarks";
 import type { Group, Measurement } from "./benchmarks";
 import { OverviewChart, Scenarios, overviewCharts } from "./charts";
-import { Agent, Caveat, Reading, Reproduce, Unit } from "./comparison";
+import { Agent, Caveat, MetricName, Reading, Reproduce } from "./comparison";
 import { Arrow, Header, Sections, machine, repo, settings } from "./navigation";
 
 function MetricLink({ group, data }: { group: Group; data: Measurement }) {
   return (
     <a href={href(group, data.metric)} title={data.definition}>
-      {data.title} <Unit data={data} />
+      <MetricName data={data} />
     </a>
   );
 }

@@ -18,8 +18,8 @@ const report = readFileSync(join(output, "index.html"), "utf8");
 const ids = [...report.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
 assert.equal(ids.length, new Set(ids).size, "Duplicate report anchor");
 assert(report.includes('aria-label="Report sections"'), "Missing section links");
-const values = html => [...html.matchAll(/<td class="([^"]+)">.*?<span class="reading">([^<]+)/g)]
-  .map(([, agent, value]) => agent + " " + value);
+const values = html => [...html.matchAll(/<td class="([^"]+)">.*?<span class="reading">([^<]+)<span class="unit"> ([^<]+)<\/span>/g)]
+  .map(([, agent, value, unit]) => [agent, value, unit].join(" "));
 const links = html => new Set([...html.matchAll(/<a href="(\/[^"#]+\/)"/g)].map(m => m[1]));
 const comparisons = new Set();
 
@@ -43,6 +43,9 @@ assert.equal(comparisons.size, pages.length - 1, "Every comparison must appear o
 for (const path of pages) {
   const html = readFileSync(join(output, path), "utf8");
   assert(html.includes("<tbody><tr>"), "No results in " + path);
+  const measured = [...html.matchAll(/<td\b(?! class="missing")/g)].length;
+  assert.equal(values(html).length, measured, "Missing value or inline unit in " + path);
+  assert.equal((html.match(/class="unit"/g) || []).length, measured, "Extra unit outside measurements in " + path);
   assert(html.includes("<code>harness-bench run "), "Missing reproduction command in " + path);
   assert(!/<script>|NaN|undefined|Infinity|<a [^>]*href="\/benchmarks\.json"/.test(html), "Unexpected output in " + path);
   assert(!html.includes("<strong>Bold</strong>") && !html.includes("class=\"picker\""), "Unexpected legend or menu in " + path);

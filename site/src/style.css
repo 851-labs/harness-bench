@@ -127,8 +127,7 @@ nav.scenarios a:hover, .back:hover { text-decoration: underline; text-underline-
 .scenarios th a::after { content: ""; position: absolute; inset: 0; z-index: 1; }
 .scenarios th a > span:first-child { color: var(--accent); }
 .scenarios th a > span + span { font-size: .75rem; color: var(--muted); font-weight: 440; }
-.scenarios td div { display: grid; grid-template-columns: 1fr 3.25rem; gap: .375rem; align-items: center; }
-.scenarios .unit { white-space: nowrap; display: inline-block; }
+.scenarios td div { display: grid; grid-template-columns: minmax(0, 1fr) 5rem; gap: .375rem; align-items: center; }
 .scenarios rect { fill: var(--agent); }
 .scenarios svg { background: var(--soft); border-radius: 2px; }
 .scenarios tbody tr:hover th a > span:first-child { color: var(--accent); }
@@ -148,15 +147,13 @@ th, td { padding: .5rem .75rem; text-align: right; line-height: 1.35; }
 th { font-weight: 540; letter-spacing: -.01em; }
 thead th { background: var(--soft); font-size: .8125rem; font-weight: 590; }
 thead th:first-child, tbody th { text-align: left; }
-.wide thead th:has(a) { vertical-align: bottom; }
 thead th a { display: block; }
 th a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: .18rem; }
 th a:focus-visible { outline-offset: 2px; }
 .wide thead th:first-child, .wide .strategy { width: 8.75rem; text-align: left; }
 .wide tbody th[scope=rowgroup] { vertical-align: top; }
 .wide tbody .strategy { font-size: .8125rem; font-weight: 480; }
-.unit, .version { font-size: .75rem; font-weight: 420; color: var(--muted); letter-spacing: 0; }
-.wide .unit, .version { display: block; margin-top: .0625rem; }
+.version { display: block; margin-top: .0625rem; font-size: .75rem; font-weight: 420; color: var(--muted); letter-spacing: 0; }
 .agent { font-weight: 620; white-space: nowrap; }
 .agent::before { content: ""; display: inline-block; width: .5625rem; height: .5625rem; margin-right: .4375rem; border-radius: .125rem; background: var(--agent); }
 .wide .version { margin-left: 1rem; }
@@ -165,7 +162,8 @@ tbody + tbody tr:first-child > * { border-top-color: var(--border); }
 tr > * + *, .wide tbody .strategy { border-left: 1px solid var(--line); }
 td { position: relative; font-variant-numeric: tabular-nums; font-weight: 460; white-space: nowrap; }
 .bar { position: absolute; inset: 15% 0; height: 70%; opacity: .16; pointer-events: none; }
-.reading { position: relative; }
+.reading { position: relative; white-space: normal; }
+.unit { font-size: .6875rem; font-weight: 440; color: var(--muted); letter-spacing: -.02em; }
 .missing { color: var(--muted); }
 .best { font-weight: 720; }
 tbody tr:hover > :is(td, th[scope=row]) { background-color: var(--soft); }
@@ -175,7 +173,6 @@ tbody tr:hover > :is(td, th[scope=row]) { background-color: var(--soft); }
 .back { display: inline-block; margin: 1.125rem 0 1.625rem; font-weight: 520; }
 .context { font-size: .8125rem; font-weight: 560; color: var(--muted); }
 .detail h1 { margin-top: .375rem; }
-.detail h1 .unit { font-size: .875rem; }
 .detail th, .detail td { padding: .5625rem .875rem; font-size: .875rem; }
 .detail th:first-child { width: 32%; }
 .notes { margin: .625rem 0; }
@@ -208,6 +205,7 @@ code { font: .8125rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 @media (max-width: 64rem) {
   th, td { padding-inline: .5rem; }
+  .wide th:has(a), .wide td { padding-inline: .375rem; }
   .wide thead th:first-child, .wide .strategy { width: 8.125rem; }
   .scenarios th a { grid-template-columns: 1fr; gap: .0625rem; }
 }
@@ -219,11 +217,12 @@ code { font: .8125rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .sample-label { font-size: .6875rem; }
   .wide :is(th, td) { padding-inline: .375rem; font-size: .8125rem; }
   .wide thead th:first-child, .wide .strategy { width: 7.625rem; }
-  .wide thead th { font-size: .75rem; }
+  .wide th:has(a), .wide td { padding-inline: .1875rem; }
+  .wide thead th, .wide td { font-size: .75rem; }
   .detail :is(th, td) { padding-inline: .625rem; }
 }
 @media (max-width: 46rem) {
-  .scenarios td div { grid-template-columns: 1fr; gap: .1875rem; }
+  .scenarios td div { grid-template-columns: minmax(0, 1fr); gap: .1875rem; }
   .scenarios td svg { grid-row: 2; height: .3125rem; }
   .wide { display: none; }
   .narrow { display: block; }
@@ -231,7 +230,6 @@ code { font: .8125rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .narrow tbody th[scope=rowgroup] { background: var(--soft); font-weight: 640; }
   .narrow th[scope=row] { font-size: .8125rem; font-weight: 480; }
   .narrow th a { display: block; scroll-margin-top: 5rem; }
-  .narrow .unit { display: inline-block; white-space: nowrap; }
   .narrow tbody :is(th, td) { padding-block: .375rem; }
 }
 @media (max-width: 43rem) {
@@ -273,28 +271,29 @@ code { font: .8125rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .suite + .suite { margin-top: 1.875rem; }
   th, td, .detail :is(th, td) { padding-inline: .375rem; font-size: .8125rem; }
   .agent { white-space: normal; }
-  .agent::before, .detail td .unit { display: none; }
+  .agent::before { display: none; }
   thead th:not(:first-child) { vertical-align: bottom; }
-  .narrow .unit { font-size: .6875rem; }
   .reproduce section { column-gap: .375rem; }
 }
 @media (max-width: 26rem) {
   main { padding-inline: .75rem; }
   .sections { font-size: .75rem; gap: .1875rem; }
-  thead th:nth-child(4) { width: 26%; }
+  .narrow thead th:first-child, .detail th:first-child, .scenarios thead th:first-child { width: 29%; }
+  thead th:nth-child(4) { width: 25%; }
+  td, .detail td { padding-inline: .25rem; }
   th:not(:first-child) { overflow-wrap: anywhere; }
-  .narrow .unit { display: block; margin: .0625rem 0 0; }
   .narrow th[scope=row] { font-size: .75rem; }
   .scenarios th a { font-size: .75rem; }
-  .scenarios th a > span + span, .scenarios .unit { font-size: .6875rem; }
-  .scenarios thead th:first-child { width: 32%; }
+  .scenarios th a > span + span { font-size: .6875rem; }
 }
 @media (max-width: 23rem) {
+  main { padding-inline: .5rem; }
   .wordmark { font-size: 1.0625rem; }
   .wordmark img { display: none; }
   .sections { font-size: .6875rem; }
   .project { gap: .5rem; }
-  th, td, .detail :is(th, td) { padding-inline: .25rem; }
-  .narrow thead th:first-child, .detail th:first-child { width: 29.5%; }
+  th, .detail th { padding-inline: .25rem; }
+  td, .detail td { padding-inline: .1875rem; font-size: .75rem; }
+  .narrow thead th:first-child, .detail th:first-child, .scenarios thead th:first-child { width: 27%; }
   .version { font-size: .6875rem; }
 }

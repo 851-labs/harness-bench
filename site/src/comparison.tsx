@@ -29,12 +29,17 @@ function Reproduce({ entries }: { entries: Entry[] }) {
   );
 }
 
-function Unit({ data }: { data: Measurement }) {
+function MetricName({ data }: { data: Measurement }) {
   return (
-    <span className="unit">{data.unit}
+    <>
+      {data.title}
       <span className="sr"> · {data.higher ? "Higher" : "Lower"} is better</span>
-    </span>
+    </>
   );
+}
+
+function Value({ text, unit }: { text: string; unit: string }) {
+  return <span className="reading">{text}<span className="unit"> {unit}</span></span>;
 }
 
 function Agent({ entry }: { entry: Entry }) {
@@ -46,9 +51,9 @@ function Agent({ entry }: { entry: Entry }) {
   );
 }
 
-type ReadingProps = { data: Measurement; index: number; strategy: string; showUnit?: boolean };
+type ReadingProps = { data: Measurement; index: number; strategy: string };
 
-function Reading({ data, index, strategy, showUnit }: ReadingProps) {
+function Reading({ data, index, strategy }: ReadingProps) {
   const { harness, values, best } = data.series[index];
   const value = values.get(strategy);
   if (value == null) return <td className="missing" aria-label="Not measured">—</td>;
@@ -61,7 +66,7 @@ function Reading({ data, index, strategy, showUnit }: ReadingProps) {
         <rect width={width + "%"} height="100%" />
       </svg>
       {winner && <span className="sr">{data.higher ? "Highest" : "Lowest"} for {harnesses[harness]}. </span>}
-      <span className="reading">{text}{showUnit && <span className="unit"> {data.unit}</span>}</span>
+      <Value text={text} unit={data.unit} />
     </td>
   );
 }
@@ -91,7 +96,7 @@ function Comparison({ group, metric }: { group: Group; metric: Metric }) {
         <p className="context">{suite}{["concurrency", "workloads"].includes(plan.suite) && " / " + group.label}</p>
         <span className="meta">{settings(group)}</span>
       </div>
-      <h1>{data.title} <span className="unit">({data.unit})</span></h1>
+      <h1>{data.title}</h1>
       <p id="definition">{data.definition}</p>
       <div className="grid">
         <table aria-label={data.title + " in " + data.unit} aria-describedby="definition">
@@ -106,7 +111,7 @@ function Comparison({ group, metric }: { group: Group; metric: Metric }) {
               <tr key={key}>
                 <th scope="row">{strategies[key]}</th>
                 {entries.map((entry, i) => (
-                  <Reading key={entry.plan.harness} data={data} index={i} strategy={key} showUnit />
+                  <Reading key={entry.plan.harness} data={data} index={i} strategy={key} />
                 ))}
               </tr>
             ))}
@@ -123,4 +128,4 @@ function Comparison({ group, metric }: { group: Group; metric: Metric }) {
   );
 }
 
-export { Agent, Caveat, Comparison, Reading, Reproduce, Unit };
+export { Agent, Caveat, Comparison, MetricName, Reading, Reproduce, Value };
