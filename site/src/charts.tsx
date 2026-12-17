@@ -33,11 +33,11 @@ function OverviewChart({ group, metric }: Chart) {
             <div className={"sample " + harness} key={harness}>
               <span className="sample-label">{harnesses[harness]} <span className="sr">{value == null ? "Not measured" : text}</span></span>
               <svg className="column" width="100%" height="100%" aria-hidden="true">
-                <rect x="20%" y={top + "%"} width="60%" height={fraction * 80 + "%"} rx="3" />
+                <rect x="20%" y={top + "%"} width="60%" height={fraction * 80 + "%"} />
                 <text x="50%" y={top + "%"} dy="-7" textAnchor="middle">{text}</text>
               </svg>
               <svg className="horizontal" width="100%" height="10" aria-hidden="true">
-                <rect width={fraction * 100 + "%"} height="100%" rx="2" />
+                <rect width={fraction * 100 + "%"} height="100%" />
               </svg>
               <span className="sample-value" aria-hidden="true">{text}</span>
             </div>
@@ -87,7 +87,7 @@ function Scenarios({ cases }: { cases: Group[] }) {
                     <td key={agents[i]} className={agents[i]}>
                       <div>
                         <svg width="100%" height="8" aria-hidden="true">
-                          <rect width={(max ? v / max * 100 : 0) + "%"} height="8" rx="2" />
+                          <rect width={(max ? v / max * 100 : 0) + "%"} height="8" />
                         </svg>
                         <Value text={format(v)} unit={data.unit} />
                       </div>
