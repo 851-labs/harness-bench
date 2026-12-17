@@ -7,7 +7,9 @@ harness-bench run --suite concurrency --sessions 8 --concurrency 8 \
   --scenario head-of-line,cancel,crash --first-token-ms 50 --straggler-ms 250
 ```
 
-Each trial creates the real servers and threads before starting the first wave. Setup time is saved separately. Each round visits the sessions in ascending order, splitting them into waves of up to the requested width. All prompts in a wave share a start timestamp. An async driver per worker submits turns and routes interleaved updates by session and RPC or turn ID. Claude Code has one session per worker. Replay paces the connections independently. The next wave starts only after all members of the current wave finish.
+The Rust-controlled drivers create the servers and threads before the first wave and save setup time separately. For the [TypeScript application drivers](manager-benchmark.md), native setup occurs on demand in each chat's first wave. These drivers retain the full set of chats during parallel runs. The paired comparison computes warm throughput from subsequent waves only.
+
+Each round visits the sessions in ascending order, splitting them into waves of up to the requested width. All prompts in a wave share a start timestamp. An async driver per worker submits turns and routes interleaved updates by session and RPC or turn ID. Claude Code has one session per worker. Replay paces the connections independently. The next wave starts only after all members of the current wave finish.
 
 Codex and OpenCode support all four policies. Claude Code supports `per-session` and the steady, head-of-line and cancel scenarios.
 

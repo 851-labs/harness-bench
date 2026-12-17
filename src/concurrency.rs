@@ -1,4 +1,4 @@
-//! Threads are created once before timing. A wave submits independent turns
+//! Native drivers prepare all threads before timing. Application drivers open on demand. A wave submits independent turns
 //! together. Every server has a separate async driver, including during a
 //! crash, so a replacement server cannot serialize work on healthy peers.
 
@@ -129,6 +129,14 @@ async fn run_group(
     })
 }
 
+struct Batch {
+    start: Instant,
+    replies: BTreeMap<usize, (u32, Outcome)>,
+    servers: usize,
+    loaded_threads: usize,
+    bytes: Option<u64>,
+}
+
 struct Runner<'a> {
     workers: BTreeMap<usize, Worker>,
     env: TrialEnv,
@@ -153,6 +161,14 @@ impl Runner<'_> {
     }
 
     async fn setup(&mut self) -> Result<()> {
+        if self.plan.driver.application() {
+            return timeout(
+                self.plan.timeout(),
+                self.env.host()?.configure(self.strategy, self.plan),
+            )
+            .await
+            .context("application setup timed out")?;
+        }
         for session in 1..=self.plan.sessions {
             let slot = self.slot(session);
             let cwd = &self.env.workspaces[self.workspace(session) - 1];
@@ -187,28 +203,75 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn wave(
+    async fn dispatch(
         &mut self,
         sessions: &[usize],
         turn: usize,
+        target_wave: bool,
         stats: &mut Parallel,
-        samples: &mut Vec<Sample>,
-    ) -> Result<()> {
+    ) -> Result<Batch> {
         let plan = self.plan;
-        let target_wave = turn == plan.turns && sessions[0] == 1;
-        let index = stats.waves.len() + 1;
+        let request = |session, thread| Turn {
+            thread,
+            prompt: replay::input(session, turn, plan.history.bytes()),
+            interrupt: target_wave && session == 1 && plan.scenario == Scenario::Cancel,
+        };
+        if plan.driver.application() {
+            let turns: Vec<_> = sessions
+                .iter()
+                .map(|&session| request(session, session.to_string()))
+                .collect();
+            let cwds: Vec<_> = sessions
+                .iter()
+                .map(|&session| self.env.workspaces[self.workspace(session) - 1].as_path())
+                .collect();
+            let start = Instant::now();
+            let (outcomes, placement) = self
+                .env
+                .host()?
+                .application_turns(&cwds, &turns, None)
+                .await?;
+            let visited = if turn == 1 {
+                *sessions.last().context("empty wave")?
+            } else {
+                plan.sessions
+            };
+            ensure!(
+                placement.evicted.is_none() && placement.loaded == visited,
+                "unexpected eviction during a wave"
+            );
+            let mut replies = BTreeMap::new();
+            for ((&session, outcome), observation) in
+                sessions.iter().zip(outcomes).zip(&placement.observations)
+            {
+                ensure!(
+                    observation.open_ms.is_some() == (turn == 1)
+                        && placement.retained.contains(&observation.pid),
+                    "unexpected worker change during a wave"
+                );
+                stats.starts += usize::from(observation.startup_ms.is_some());
+                replies.insert(session, (observation.pid, outcome));
+            }
+            ensure!(
+                stats.starts == placement.retained.len(),
+                "unexpected process restart during a wave"
+            );
+            return Ok(Batch {
+                start,
+                replies,
+                servers: placement.servers,
+                loaded_threads: placement.loaded,
+                bytes: placement.bytes(),
+            });
+        }
         let mut groups: BTreeMap<usize, Vec<(usize, Turn)>> = BTreeMap::new();
         for &session in sessions {
             let slot = self.slot(session);
             let thread = self.workers[&slot].threads[&session].1.clone();
-            groups.entry(slot).or_default().push((
-                session,
-                Turn {
-                    thread,
-                    prompt: replay::input(session, turn, plan.history.bytes()),
-                    interrupt: target_wave && session == 1 && plan.scenario == Scenario::Cancel,
-                },
-            ));
+            groups
+                .entry(slot)
+                .or_default()
+                .push((session, request(session, thread)));
         }
         let mut tasks = JoinSet::new();
         let mut replies = BTreeMap::new();
@@ -242,6 +305,32 @@ impl Runner<'_> {
                 );
             }
         }
+        Ok(Batch {
+            start,
+            replies,
+            servers: self.workers.len(),
+            loaded_threads: plan.sessions,
+            bytes: self.workers.values().map(|w| w.client.bytes()).sum(),
+        })
+    }
+
+    async fn wave(
+        &mut self,
+        sessions: &[usize],
+        turn: usize,
+        stats: &mut Parallel,
+        samples: &mut Vec<Sample>,
+    ) -> Result<()> {
+        let plan = self.plan;
+        let target_wave = turn == plan.turns && sessions[0] == 1;
+        let index = stats.waves.len() + 1;
+        let Batch {
+            start,
+            replies,
+            servers,
+            loaded_threads,
+            bytes,
+        } = self.dispatch(sessions, turn, target_wave, stats).await?;
         ensure!(
             replies.len() == sessions.len(),
             "incomplete concurrent wave"
@@ -252,7 +341,6 @@ impl Runner<'_> {
             .max()
             .context("empty wave")?
             .duration_since(start));
-        let bytes: Option<u64> = self.workers.values().map(|w| w.client.bytes()).sum();
         let node_bytes = self.env.node_bytes();
         let target_end = replies.get(&1).map(|(_, r)| r.reply.completed_at);
         let mut completed = 0;
@@ -304,10 +392,10 @@ impl Runner<'_> {
                 first_text_ms,
                 turn_complete_ms,
                 release_ms: 0.,
-                servers: self.workers.len(),
+                servers,
                 server_bytes: bytes,
                 retained_bytes: bytes,
-                loaded_threads: plan.sessions,
+                loaded_threads,
                 evicted_session: None,
                 after_idle: false,
                 blocked_ms: 0.,
@@ -368,6 +456,11 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
         "missing crash recovery"
     );
     let start = Instant::now();
+    if plan.driver.application() {
+        timeout(plan.timeout(), runner.env.host()?.close_application())
+            .await
+            .context("application shutdown timed out")??;
+    }
     while let Some((_, worker)) = runner.workers.pop_first() {
         timeout(plan.timeout(), worker.client.stop())
             .await

@@ -1,10 +1,12 @@
-# TypeScript adapters
+# Low-level TypeScript adapters
+
+Start with the [session manager](session-manager.md) for automatic reuse, eviction and resume. The factories below are also available directly for applications that already manage native sessions.
 
 Use the same application code for a Codex thread or a Claude Code conversation. The application owns workspace selection, account boundaries, UI and storage. The adapter owns the process, the native conversation and the current turn.
 
 | Import path | API | External runtime dependencies |
 | --- | --- | --- |
-| [`@lil-tech/harness-kit`](../packages/harness-kit/src/core/index.ts) | Shared types and `HarnessError` | None |
+| [`@lil-tech/harness-kit`](../packages/harness-kit/src/index.ts) | `createSessionManager`, shared types and `HarnessError` | None |
 | [`@lil-tech/harness-kit/codex`](../packages/harness-kit/src/codex/index.ts) | `createCodex(options?)` | None |
 | [`@lil-tech/harness-kit/claude-code`](../packages/harness-kit/src/claude-code/index.ts) | `createClaudeCode(options?)` | [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript) |
 

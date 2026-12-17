@@ -33,7 +33,8 @@ const RUN_HELP: &str = r#"Run a harness against deterministic local responses.
 
   --suite NAME        lifecycle (default), idle, concurrency or workloads
   --harness NAME      codex (default), claude or opencode
-  --driver NAME       rust (default), typescript, or typescript-cli (Claude only)
+  --driver NAME       rust (default), typescript, typescript-cli (Claude only),
+                      typescript-primitives or typescript-manager
                       For TS run npm ci && npm run build first. Codex uses
                       app-server. Claude uses the SDK or the direct CLI control.
   --sessions LIST     Conversations per case (default 4)
@@ -86,6 +87,11 @@ per-session concurrency without crash, and text, stream, long-context and mcp.
 OpenCode v2 supports all strategies and scenarios except tool and disconnect.
 TypeScript supports lifecycle, idle, steady, head-of-line, cancel, text, stream,
 long-context and mcp, subject to each agent's capabilities.
+The primitives and manager drivers let the application own native sessions.
+Lifecycle and workloads support shared, per-workspace, per-session or per-turn
+for Codex and per-session or per-turn for Claude. --lru-size caps idle sessions
+(default 32 for Codex, 4 for Claude). Per-turn always retains zero. Concurrency
+retains all sessions and includes native setup in the first wave of each chat.
 Lists use commas. Use --dry-run to check the number of trials and idle time."#;
 
 #[derive(Debug)]
@@ -309,11 +315,19 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
             "--idle-secs",
             "--idle-after-ms",
             "--sample-ms",
-            "--lru-size",
             "--sweep",
         ] {
             ensure!(!seen.contains(flag), "{flag} requires --suite idle");
         }
+    }
+    ensure!(
+        suite == Suite::Idle
+            || (driver.application() && suite != Suite::Concurrency)
+            || !seen.contains("--lru-size"),
+        "--lru-size requires --suite idle or an application driver with lifecycle or workloads"
+    );
+    if driver.application() && !seen.contains("--lru-size") {
+        lru_size = if harness == Harness::Claude { 4 } else { 32 };
     }
     ensure!(
         matches!(suite, Suite::Idle | Suite::Concurrency) || !seen.contains("--pool-size"),
@@ -336,7 +350,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
         });
     }
     if strategies.is_empty() {
-        strategies.extend_from_slice(harness.strategies(suite));
+        strategies.extend_from_slice(driver.strategies(harness, suite));
     }
     let sizes = sessions.unwrap_or_else(|| if sweep { vec![1, 8, 32, 64] } else { vec![4] });
     let histories = histories.unwrap_or_else(|| {
@@ -398,7 +412,11 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
                             idle_after_ms,
                             sample_ms,
                             pool_size,
-                            lru_size,
+                            lru_size: if driver.application() && suite == Suite::Concurrency {
+                                sessions
+                            } else {
+                                lru_size
+                            },
                             concurrency,
                             scenario,
                             straggler_ms,

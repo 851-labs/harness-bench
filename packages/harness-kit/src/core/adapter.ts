@@ -140,6 +140,10 @@ abstract class SessionBase<A extends Agent> implements Session<A> {
 
   constructor(private readonly onPermission: SessionOptions["onPermission"]) {}
 
+  get isClosed() {
+    return this.#error !== undefined || this.#closing !== undefined
+  }
+
   protected disconnected(error: unknown): void {
     this.#error ??= failure(error)
     this.active?.fail(this.#error)
@@ -229,6 +233,9 @@ function createHarness<A extends Agent>(
       sessions.add(session)
       return {
         id: session.id,
+        get isClosed() {
+          return session.isClosed ?? false
+        },
         get ref() {
           return session.ref
         },

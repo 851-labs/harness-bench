@@ -4,10 +4,14 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createInterface } from "node:readline"
 import type { Harness, Session, SessionOptions } from "@lil-tech/harness-kit"
+import type { Chat, Strategy, application } from "./application.js"
 
 type Input = { id: string; text: string; interrupt: boolean }
 type Command = { seq: number } & (
   | { method: "ping" }
+  | { method: "configure"; strategy: Strategy; maxIdle: number; poolSize: number }
+  | { method: "close" }
+  | { method: "prompt"; pid: null; cwds: string[]; turns: Input[] }
   | { method: "launch"; cwd: string; existing: string | null }
   | { method: "open"; pid: number; cwd: string; existing: string | null }
   | { method: "unload"; pid: number; id: string }
@@ -18,7 +22,15 @@ type Worker = { harness: Harness; sessions: Map<string, Session>; initial?: Sess
 
 const [, , driver, agent, file, ...args] = process.argv
 assert(file && (agent === "codex" || agent === "claude"))
-assert(driver === "typescript" || (driver === "typescript-cli" && agent === "claude"))
+const apps =
+  driver === "typescript-manager" || driver === "typescript-primitives"
+    ? await import("./application.js")
+    : undefined
+assert(
+  driver &&
+    (apps || driver === "typescript" || (driver === "typescript-cli" && agent === "claude")),
+)
+let app: ReturnType<typeof application> | undefined
 const executable = file
 const workers = new Map<number, Worker>()
 const write = (frame: object) => {
@@ -31,7 +43,7 @@ function version(path: string) {
 
 const codex = agent === "codex" ? await import("@lil-tech/harness-kit/codex") : undefined
 const claude =
-  agent === "claude" && driver === "typescript"
+  agent === "claude" && driver !== "typescript-cli"
     ? await import("@lil-tech/harness-kit/claude-code")
     : undefined
 const direct = driver === "typescript-cli" ? await import("./direct.js") : undefined
@@ -51,26 +63,18 @@ if (codex) {
 }
 
 let unexpectedPermission = false
+const onPermission = async () => {
+  unexpectedPermission = true
+  return "deny" as const
+}
 function open(harness: Harness, cwd: string, id: string | null) {
-  const options: SessionOptions = {
-    cwd,
-    async onPermission() {
-      unexpectedPermission = true
-      return "deny"
-    },
-  }
+  const options: SessionOptions = { cwd, onPermission }
   return id ? harness.resume({ agent: harness.agent, id }, options) : harness.start(options)
 }
 
-async function launch(cwd: string, existing: string | null) {
-  let pid: number | undefined
-  const onSpawn = (id: number) => {
-    assert(!pid)
-    pid = id
-  }
-  let worker: Worker
+function create(onSpawn: (id: number) => void) {
   if (codex) {
-    const harness = codex.createCodex({
+    return codex.createCodex({
       executable,
       onSpawn,
       modelProvider: "harness_bench",
@@ -78,37 +82,53 @@ async function launch(cwd: string, existing: string | null) {
       approvalPolicy: "never",
       waitForThreadClosed: true,
     })
-    await harness.prewarm()
-    worker = { harness, sessions: new Map() }
-  } else {
-    const mcp = args.indexOf("--mcp-config")
-    const harness = direct
-      ? direct.createDirect(executable, args, onSpawn)
-      : claude!.createClaudeCode({
-          executable,
-          onSpawn,
-          model: args[1]!,
-          tools: [],
-          bare: true,
-          strictMcpConfig: true,
-          systemPrompt: "Reply with benchmark text.",
-          ...(mcp !== -1 && {
-            mcpServers: JSON.parse(args[mcp + 1]!).mcpServers,
-            allowedTools: [args[args.indexOf("--allowedTools") + 1]!],
-          }),
-        })
-    worker = { harness, sessions: new Map(), initial: await open(harness, cwd, existing) }
   }
+  const mcp = args.indexOf("--mcp-config")
+  return direct
+    ? direct.createDirect(executable, args, onSpawn)
+    : claude!.createClaudeCode({
+        executable,
+        onSpawn,
+        model: args[1]!,
+        tools: [],
+        bare: true,
+        strictMcpConfig: true,
+        systemPrompt: "Reply with benchmark text.",
+        ...(mcp !== -1 && {
+          mcpServers: JSON.parse(args[mcp + 1]!).mcpServers,
+          allowedTools: [args[args.indexOf("--allowedTools") + 1]!],
+        }),
+      })
+}
+
+async function launch(cwd: string, existing: string | null) {
+  let pid: number | undefined
+  const harness = create((id) => {
+    assert(!pid)
+    pid = id
+  })
+  const worker: Worker = { harness, sessions: new Map() }
+  if ("prewarm" in harness) await harness.prewarm()
+  else worker.initial = await open(harness, cwd, existing)
   assert(pid && !workers.has(pid), "Missing or duplicate agent PID")
   workers.set(pid, worker)
   return { pid }
 }
 
-async function prompt(seq: number, pid: number, worker: Worker, input: Input, index: number) {
-  const session = worker.sessions.get(input.id)
+async function prompt(
+  seq: number,
+  pid: number | null,
+  input: Input,
+  index: number,
+  worker?: Worker,
+  cwd?: string,
+) {
+  const start = performance.now()
+  const session: Chat | undefined = worker
+    ? worker.sessions.get(input.id)
+    : await app?.session(input.id, { cwd: cwd!, onPermission })
   assert(session, "No active session for this worker")
   const base = { seq, pid, id: input.id, index }
-  const start = performance.now()
   const turn = session.prompt(input.text)
   let firstMs: number | undefined
   let text = ""
@@ -126,18 +146,40 @@ async function prompt(seq: number, pid: number, worker: Worker, input: Input, in
     }
   }
   const result = await turn.result
-  const completeMs = performance.now() - start
   assert(!unexpectedPermission, "Unexpected permission request during local replay")
   if (result.status === "failed") throw new Error(result.error.code + ": " + result.error.message)
   if (result.status === "completed") {
     assert.equal(result.text, text, "Stream and final result differ")
-    assert.equal(session.ref?.id, session.id, "No durable session reference")
+    if (worker) assert.equal(session.ref?.id, input.id, "No durable session reference")
   }
+  if (app) await app.settle(input.id, session)
+  const completeMs = performance.now() - start
   write({ ...base, event: "result", status: result.status, firstMs, completeMs })
 }
 
 async function handle(cmd: Command): Promise<object> {
   if (cmd.method === "ping") return {}
+  if (cmd.method === "configure") {
+    assert(apps && driver && !app && (agent === "codex" || agent === "claude"))
+    app = apps.application(create, agent, driver, cmd.strategy, cmd.maxIdle, cmd.poolSize)
+    return {}
+  }
+  if (cmd.method === "close") {
+    assert(app)
+    await app.close()
+    app = undefined
+    return {}
+  }
+  if (cmd.method === "prompt" && cmd.pid === null) {
+    assert(app && cmd.turns.length && cmd.turns.length === cmd.cwds.length)
+    app.begin()
+    await Promise.all(
+      cmd.turns.map((input, index) =>
+        prompt(cmd.seq, null, input, index, undefined, cmd.cwds[index]),
+      ),
+    )
+    return app.snapshot(cmd.turns.map((turn) => turn.id))
+  }
   if (cmd.method === "launch") return launch(cmd.cwd, cmd.existing)
   const worker = workers.get(cmd.pid)
   assert(worker, "Unknown worker")
@@ -163,7 +205,7 @@ async function handle(cmd: Command): Promise<object> {
       return {}
     case "prompt":
       await Promise.all(
-        cmd.turns.map((input, index) => prompt(cmd.seq, cmd.pid, worker, input, index)),
+        cmd.turns.map((input, index) => prompt(cmd.seq, cmd.pid, input, index, worker)),
       )
       return {}
   }
@@ -197,6 +239,8 @@ try {
   }
   await Promise.all(pending)
   assert.equal(workers.size, 0, "Worker left open")
+  assert(!app, "Application left open")
 } finally {
+  await app?.close()
   await Promise.allSettled([...workers.values()].map((worker) => worker.harness.close()))
 }

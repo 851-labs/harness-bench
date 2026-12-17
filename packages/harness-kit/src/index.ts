@@ -1,0 +1,25 @@
+export { HarnessError } from "./core/index.js"
+export type {
+  Agent,
+  ErrorCode,
+  Harness,
+  HarnessEvent,
+  PermissionRequest,
+  Session,
+  SessionOptions,
+  SessionRef,
+  Turn,
+  TurnResult,
+} from "./core/index.js"
+export { createSessionManager } from "./manager/index.js"
+export type {
+  AdapterName,
+  ManagedSession,
+  ManagedSessionOptions,
+  SessionKey,
+  SessionListener,
+  SessionManager,
+  SessionManagerOptions,
+  SessionPolicy,
+  SessionStore,
+} from "./manager/types.js"

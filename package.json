@@ -1,7 +1,7 @@
 {
   "name": "lil-harness-kit",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "workspaces": [
     "packages/harness-kit"
@@ -16,6 +16,7 @@
     "test:package": "node scripts/test-package.mjs",
     "test:live": "npm run build && cargo test --locked --test adapters -- --include-ignored --test-threads=1",
     "bench:adapters": "npm run build && cargo build --locked --release && node scripts/compare.mjs",
+    "bench:manager": "npm run build && cargo build --locked --release && node scripts/compare-manager.mjs",
     "format:check": "prettier --check 'packages/*/src/**/*.ts' 'bench/src/**/*.ts' 'tests/adapters/*.{mjs,ts}' 'scripts/*.mjs'"
   },
   "devDependencies": {

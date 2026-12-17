@@ -151,7 +151,7 @@ class Rpc {
 
   async initialize() {
     await this.call("initialize", {
-      clientInfo: { name: "lil-harness-kit", title: "lil-harness-kit", version: "0.6.0" },
+      clientInfo: { name: "lil-harness-kit", title: "lil-harness-kit", version: "0.7.0" },
       capabilities: { experimentalApi: true },
     })
     this.#write({ method: "initialized" })

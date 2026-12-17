@@ -45,11 +45,21 @@ try {
   writeFileSync(
     join(dir, "check.ts"),
     `
-      import { HarnessError, type Harness } from "@lil-tech/harness-kit"
+      import { createSessionManager, HarnessError, type Harness } from "@lil-tech/harness-kit"
       import { createCodex } from "@lil-tech/harness-kit/codex"
       if (typeof HarnessError !== "function") throw new Error("Missing HarnessError")
       const client: Harness<"codex"> = createCodex({ env: {} })
       await client.close()
+      const manager = createSessionManager({ adapters: {
+        codex: () => createCodex({ executable: ${JSON.stringify(resolve("tests/adapters/fake-codex.mjs"))} }),
+      } })
+      const session = manager.session({ agent: "codex", cwd: ".", id: "example" })
+      try {
+        const result = await session.prompt("hello").result
+        if (result.status !== "completed" || result.text !== "hello") throw new Error("Managed turn failed")
+      } finally {
+        await manager.close()
+      }
     `,
   )
   const tsc = resolve("node_modules/typescript/bin/tsc")

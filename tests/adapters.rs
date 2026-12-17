@@ -45,6 +45,16 @@ fn dry_run_resolves_driver_capabilities_without_node() {
             "typescript-cli",
             vec!["steady"],
         ),
+        (
+            "--driver typescript-manager",
+            "typescript-manager",
+            vec!["steady"],
+        ),
+        (
+            "--driver typescript-primitives --harness claude",
+            "typescript-primitives",
+            vec!["steady"],
+        ),
     ] {
         let out = bench()
             .env_clear()
@@ -59,6 +69,23 @@ fn dry_run_resolves_driver_capabilities_without_node() {
         );
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["driver"], driver);
+        match driver {
+            "typescript-manager" => {
+                assert_eq!(doc["plans"][0]["lru_size"], 32);
+                assert_eq!(
+                    doc["plans"][0]["strategies"],
+                    serde_json::json!(["shared", "per-workspace", "per-session", "per-turn"])
+                );
+            }
+            "typescript-primitives" => {
+                assert_eq!(doc["plans"][0]["lru_size"], 4);
+                assert_eq!(
+                    doc["plans"][0]["strategies"],
+                    serde_json::json!(["per-session", "per-turn"])
+                );
+            }
+            _ => {}
+        }
         let actual: Vec<_> = doc["plans"]
             .as_array()
             .unwrap()
@@ -73,6 +100,11 @@ fn dry_run_resolves_driver_capabilities_without_node() {
         "--driver typescript --suite concurrency --scenario crash",
         "--driver typescript --suite workloads --scenario tool",
         "--driver typescript --suite workloads --scenario disconnect",
+        "--driver typescript-manager --harness opencode",
+        "--driver typescript-manager --strategy shared-evict",
+        "--driver typescript-primitives --harness claude --strategy shared",
+        "--driver typescript-primitives --suite idle",
+        "--driver typescript-manager --suite concurrency --scenario crash",
         "--driver unknown",
     ] {
         let out = bench()
@@ -115,9 +147,14 @@ fn real_adapters_replay_all_supported_suites() {
         ("codex", "typescript"),
         ("claude", "typescript"),
         ("claude", "typescript-cli"),
+        ("codex", "typescript-manager"),
+        ("claude", "typescript-manager"),
+        ("codex", "typescript-primitives"),
+        ("claude", "typescript-primitives"),
     ] {
+        let application = matches!(driver, "typescript-manager" | "typescript-primitives");
         for (suite, extra) in [
-            ("lifecycle", ""),
+            ("lifecycle", if application { "--lru-size 1" } else { "" }),
             (
                 "idle",
                 "--idle-ms 120 --idle-after-ms 40 --sample-ms 20 --lru-size 1",
@@ -125,6 +162,9 @@ fn real_adapters_replay_all_supported_suites() {
             ("concurrency", "--concurrency 2 --straggler-ms 120"),
             ("workloads", "--chunk-ms 2"),
         ] {
+            if application && suite == "idle" {
+                continue;
+            }
             let tmp = Scratch::new().unwrap();
             let dir = tmp.path().join("kit results");
             let out = bench()
@@ -165,7 +205,7 @@ fn real_adapters_replay_all_supported_suites() {
             );
             assert_eq!(
                 summary["node"]["sdk_version"].is_string(),
-                agent == "claude" && driver == "typescript"
+                agent == "claude" && driver != "typescript-cli"
             );
             let trials = lines(&dir.join("trials.jsonl"));
             let samples = lines(&dir.join("samples.jsonl"));
@@ -199,6 +239,17 @@ fn real_adapters_replay_all_supported_suites() {
                 );
                 if s["server_bytes"].is_number() {
                     assert!(s["node_bytes"].as_u64().unwrap() > 0);
+                }
+                if application && suite == "lifecycle" {
+                    assert!(s["thread_open_ms"].is_number());
+                    let released = s["strategy"] == "per-turn";
+                    assert_eq!(s["loaded_threads"], usize::from(!released));
+                    let first = s["turn"] == 1 && s["session"] == 1;
+                    assert_eq!(s["evicted_session"].is_number(), !first && !released);
+                    if released {
+                        assert_eq!(s["retained_bytes"], 0);
+                        assert_eq!(s["server_bytes"], Value::Null);
+                    }
                 }
             }
             let rows = summary["strategies"].as_array().unwrap();

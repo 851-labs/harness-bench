@@ -1,15 +1,15 @@
 # lil-harness-kit
 
-[TypeScript API](docs/adapters.md) · [View benchmarks](https://harness-kit.lil.tech/) · [Methodology](docs/methodology.md) · [Publish results](docs/publishing.md)
+[Session manager](docs/session-manager.md) · [Low-level adapters](docs/adapters.md) · [View benchmarks](https://harness-kit.lil.tech/) · [Methodology](docs/methodology.md)
 
 Run **Codex and Claude Code** from a TypeScript app with one session API. Use the Rust `harness-bench` CLI to measure those adapters and the native clients for Codex, Claude Code and OpenCode. Local replay checks the conversation history and streams deterministic replies without a model account or API key.
 
-## Use an adapter
+## Run a conversation
 
-Install [`@lil-tech/harness-kit`](https://www.npmjs.com/package/@lil-tech/harness-kit) with Node.js 22.14+ and put the CLI you want to use on PATH. Core and Codex have no runtime dependencies. For Claude Code, install the Claude Agent SDK alongside the package.
+Use Node.js 22.14+ and put the CLI you want to use on PATH. The manager and Codex adapter have no external runtime dependencies. To try v0.7 from this checkout, run `npm ci && npm pack --workspace @lil-tech/harness-kit`, then install the resulting tarball in your app.
 
 ```sh
-npm install @lil-tech/harness-kit
+npm install /path/to/lil-tech-harness-kit-0.7.0.tgz
 # Add this only for Claude Code
 npm install @anthropic-ai/claude-agent-sdk@^0.3.348
 ```
@@ -17,11 +17,12 @@ npm install @anthropic-ai/claude-agent-sdk@^0.3.348
 **Application calls use the CLI's own account and can incur charges.** For local replay, skip to [benchmark the adapters](#benchmark-the-adapters).
 
 ```ts
+import { createSessionManager } from "@lil-tech/harness-kit"
 import { createCodex } from "@lil-tech/harness-kit/codex"
 
-const harness = createCodex()
+const manager = createSessionManager({ adapters: { codex: createCodex } })
 try {
-  const session = await harness.start({ cwd: process.cwd() })
+  const session = manager.session({ id: "chat-42", agent: "codex", cwd: process.cwd() })
   const turn = session.prompt("Explain the entry point")
   for await (const event of turn.events) {
     if (event.type === "text.delta") process.stdout.write(event.text)
@@ -29,15 +30,17 @@ try {
   const result = await turn.result
   if (result.status === "failed") console.error(result.error.message)
 } finally {
-  await harness.close()
+  await manager.close()
 }
 ```
 
-Use `createClaudeCode()` from `@lil-tech/harness-kit/claude-code` for the same flow with Claude Code. Import shared types and `HarnessError` from `@lil-tech/harness-kit`. See [session reuse, permissions and cancellation](docs/adapters.md).
+Keep the manager alive across requests within one account. The same chat can run a follow-up after its worker has been released. For Claude Code, register `claude: createClaudeCode` from `@lil-tech/harness-kit/claude-code` and use `agent: "claude"`.
+
+See [policies, storage and event subscriptions](docs/session-manager.md) for the application API. Use the [low-level adapters](docs/adapters.md) directly if your app already owns process placement and session storage.
 
 ## Benchmark the adapters
 
-Install Rust 1.88+ and the native CLIs. The Rust runner controls both TypeScript drivers. Run these commands from the checkout.
+Install Rust 1.88+ and the native CLIs. Run these commands from the checkout.
 
 ```sh
 npm ci
@@ -48,9 +51,12 @@ cargo run --locked --release -- run --harness claude --driver typescript-cli
 
 # Six interleaved rounds for Codex and Claude Code, including native controls.
 npm run bench:adapters -- results/comparison
+
+# Compare the session manager with manual use of the same adapters.
+npm run bench:manager -- results/manager
 ```
 
-`typescript-cli` is a private direct Claude CLI control for measuring the SDK. See [driver comparisons](docs/methodology.md#typescript-drivers) for supported cases, clocks and memory accounting.
+`typescript-cli` is a private direct Claude CLI control for measuring the SDK. See [the manager comparison](docs/manager-benchmark.md) and [driver methodology](docs/methodology.md#typescript-drivers) for supported cases, clocks and memory accounting.
 
 ## Quick start
 

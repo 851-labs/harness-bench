@@ -15,6 +15,8 @@ pub enum Driver {
     Rust,
     Typescript,
     TypescriptCli,
+    TypescriptPrimitives,
+    TypescriptManager,
 }
 
 impl Driver {
@@ -23,11 +25,29 @@ impl Driver {
             Self::Rust => "rust",
             Self::Typescript => "typescript",
             Self::TypescriptCli => "typescript-cli",
+            Self::TypescriptPrimitives => "typescript-primitives",
+            Self::TypescriptManager => "typescript-manager",
         }
     }
 
     pub fn is_rust(&self) -> bool {
         *self == Self::Rust
+    }
+
+    pub fn application(self) -> bool {
+        matches!(self, Self::TypescriptPrimitives | Self::TypescriptManager)
+    }
+
+    pub fn strategies(self, harness: Harness, suite: Suite) -> &'static [Strategy] {
+        if !self.application() || suite == Suite::Concurrency {
+            return harness.strategies(suite);
+        }
+        use Strategy::*;
+        match harness {
+            Harness::Codex => &[Shared, PerWorkspace, PerSession, PerTurn],
+            Harness::Claude => &[PerSession, PerTurn],
+            Harness::OpenCode => &[],
+        }
     }
 
     pub fn scenarios(self, harness: Harness, suite: Suite) -> &'static [Scenario] {
@@ -190,6 +210,11 @@ impl Plan {
             "--driver typescript-cli requires --harness claude"
         );
         ensure!(
+            !self.driver.application() || self.suite != Suite::Idle,
+            "the {} driver supports lifecycle, concurrency and workloads",
+            self.driver.name()
+        );
+        ensure!(
             self.driver
                 .scenarios(self.harness, self.suite)
                 .contains(&self.scenario),
@@ -202,11 +227,14 @@ impl Plan {
         ensure!(!self.strategies.is_empty(), "each plan requires a strategy");
         for strategy in &self.strategies {
             ensure!(
-                self.harness.strategies(self.suite).contains(strategy),
-                "{} is not supported for {} in {:?}. Check --dry-run for available strategies",
+                self.driver
+                    .strategies(self.harness, self.suite)
+                    .contains(strategy),
+                "{} is not supported for {} in {:?} with the {} driver. Check --dry-run for available strategies",
                 strategy.name(),
                 self.harness.name(),
-                self.suite
+                self.suite,
+                self.driver.name()
             );
         }
         ensure!(
@@ -231,6 +259,16 @@ impl Plan {
             );
         }
         if self.suite == Suite::Concurrency {
+            if self.driver.application() {
+                ensure!(
+                    self.lru_size >= self.sessions,
+                    "application concurrency requires capacity for all sessions"
+                );
+                ensure!(
+                    self.scenario != Scenario::Cancel || self.turns >= 2,
+                    "application driver cancellation requires one completed turn per session"
+                );
+            }
             ensure!(
                 self.scenario != Scenario::Cancel || self.turns > 1 || self.sessions > 1,
                 "cancellation requires another turn or session to measure"
@@ -287,6 +325,9 @@ impl Plan {
         );
         if !self.driver.is_rust() {
             label.push_str(&format!(" driver={}", self.driver.name()));
+        }
+        if self.driver.application() {
+            label.push_str(&format!(" max-idle-sessions={}", self.lru_size));
         }
         if self.suite == Suite::Idle {
             label.push_str(&format!(

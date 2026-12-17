@@ -3,7 +3,15 @@ type Agent = "codex" | "claude-code"
 type SessionRef<A extends Agent = Agent> = Readonly<{ agent: A; id: string }>
 
 type ErrorCode =
-  "busy" | "closed" | "aborted" | "resume_failed" | "overflow" | "transport" | "protocol" | "agent"
+  | "busy"
+  | "closed"
+  | "aborted"
+  | "resume_failed"
+  | "overflow"
+  | "transport"
+  | "protocol"
+  | "agent"
+  | "persistence"
 
 class HarnessError extends Error {
   constructor(
@@ -65,6 +73,8 @@ interface Session<A extends Agent = Agent> {
   readonly id: string
   /** Null before the native agent establishes a resumable conversation. */
   readonly ref: SessionRef<A> | null
+  /** A native connection can fail between prompts. */
+  readonly isClosed?: boolean
   prompt(text: string, options?: { signal?: AbortSignal }): Turn
   /** Release the live session and retain its history. */
   close(): Promise<void>

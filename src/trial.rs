@@ -88,7 +88,105 @@ struct Runner<'a> {
 }
 
 impl Runner<'_> {
+    // Both applications receive the same logical chat IDs. Only the TypeScript
+    // application can see native handles or choose when to open/resume/evict.
+    async fn application_step(&self, session: usize, turn: usize) -> Result<Sample> {
+        let plan = self.plan;
+        let workspace = (session - 1) % self.env.workspaces.len() + 1;
+        let cwd = &self.env.workspaces[workspace - 1];
+        let request = harness_bench_clients::Turn {
+            thread: session.to_string(),
+            prompt: replay::input(session, turn, plan.history.bytes()),
+            interrupt: false,
+        };
+        let tool = workload::expected(plan.harness, plan.scenario, session, turn);
+        let start = Instant::now();
+        let (outcomes, placement) = self
+            .env
+            .host()?
+            .application_turns(&[cwd], &[request], tool.as_ref())
+            .await?;
+        let reply = outcomes
+            .into_iter()
+            .next()
+            .context("missing application reply")?
+            .reply;
+        let observation = &placement.observations[0];
+        ensure!(
+            reply.text == replay::text(session, turn, plan.reply_bytes),
+            "unexpected application reply for session {session}, turn {turn}"
+        );
+        let released = self.strategy == Strategy::PerTurn;
+        let limit = if released { 0 } else { plan.lru_size };
+        let visited = if turn == 1 { session } else { plan.sessions };
+        ensure!(
+            placement.loaded == visited.min(limit),
+            "wrong number of retained sessions"
+        );
+        let missed = turn == 1 || plan.sessions > limit;
+        ensure!(
+            observation.open_ms.is_some() == missed,
+            "unexpected native open or resume"
+        );
+        let expected_eviction = if !released && visited > limit {
+            Some((session - 1 + plan.sessions - limit) % plan.sessions + 1)
+        } else {
+            None
+        };
+        ensure!(
+            placement.evicted == expected_eviction,
+            "unexpected idle session eviction"
+        );
+        ensure!(
+            placement.retained.contains(&observation.pid) != released,
+            "unexpected CLI retention"
+        );
+        let slots = match self.strategy {
+            Strategy::PerTurn => 0,
+            Strategy::Shared => 1,
+            Strategy::PerWorkspace => (0..placement.loaded)
+                .map(|age| (session - 1 + plan.sessions - age) % plan.sessions % plan.workspaces)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            Strategy::PerSession => placement.loaded,
+            _ => unreachable!("unsupported application strategy"),
+        };
+        ensure!(
+            placement.retained.len() == slots,
+            "wrong number of retained processes"
+        );
+        let retained_bytes = placement.bytes();
+        Ok(Sample {
+            node_bytes: self.env.node_bytes(),
+            stream: Stream::from(&reply),
+            case_id: plan.case_id,
+            repeat: self.repeat,
+            strategy: self.strategy,
+            session,
+            workspace,
+            turn,
+            pid: observation.pid,
+            server_start_ms: observation.startup_ms,
+            thread_open_ms: observation.open_ms,
+            first_text_ms: ms(reply.first_at.duration_since(start)),
+            turn_complete_ms: ms(reply.completed_at.duration_since(start)),
+            // Automatic eviction and per-turn shutdown are already included in the result.
+            release_ms: 0.,
+            servers: placement.servers,
+            server_bytes: if released { None } else { retained_bytes },
+            retained_bytes,
+            loaded_threads: placement.loaded,
+            evicted_session: placement.evicted,
+            after_idle: false,
+            blocked_ms: 0.,
+            wave: None,
+        })
+    }
+
     async fn step(&mut self, session: usize, turn: usize, blocked_ms: f64) -> Result<Sample> {
+        if self.plan.driver.application() {
+            return self.application_step(session, turn).await;
+        }
         let workspace = (session - 1) % self.env.workspaces.len() + 1;
         let cwd = &self.env.workspaces[workspace - 1];
         let slot = self
@@ -304,6 +402,9 @@ impl Runner<'_> {
     }
 
     async fn stop(&mut self) -> Result<()> {
+        if self.plan.driver.application() {
+            return self.env.host()?.close_application().await;
+        }
         while let Some((_, server)) = self.servers.pop_first() {
             server.stop().await?;
         }
@@ -317,6 +418,11 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
     }
     let replay = Replay::configured(plan.replay()).context("starting local replay server")?;
     let env = TrialEnv::for_plan(&replay.base_url(), plan, binary).await?;
+    if plan.driver.application() {
+        timeout(plan.timeout(), env.host()?.configure(strategy, plan))
+            .await
+            .context("application setup timed out")??;
+    }
     let mut runner = Runner {
         env,
         fault: None,

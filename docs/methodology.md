@@ -23,15 +23,19 @@ The default `--driver rust` talks directly to each CLI. The optional [TypeScript
 | `rust` | Native app-server client | Native stream-json client |
 | `typescript` | `@lil-tech/harness-kit/codex` | `@lil-tech/harness-kit/claude-code` using the Agent SDK |
 | `typescript-cli` | Unavailable | Benchmark-only stream-json control in Node |
+| `typescript-primitives` | Manual native session map | Manual native session map with the Agent SDK |
+| `typescript-manager` | `createSessionManager` | `createSessionManager` with the Agent SDK |
 
-TypeScript supports the agent's lifecycle and idle strategies, steady load, head-of-line blocking, cancellation, text, streaming, long context and MCP. The crash, dynamic tool, provider-error and disconnect probes use native clients. OpenCode has a Rust driver only. Check the resolved plan with `--dry-run`. Site exports keep the native baseline separate.
+The `typescript` and `typescript-cli` drivers support the agent's lifecycle and idle strategies, steady load, head-of-line blocking, cancellation, text, streaming, long context and MCP. The crash, dynamic tool, provider-error and disconnect probes use native clients. OpenCode has a Rust driver only. Check the resolved plan with `--dry-run`. Site exports keep the native baseline separate.
+
+The two [application drivers](manager-benchmark.md) move session ownership into TypeScript. They support lifecycle, concurrency and workloads. Rust sends logical chat IDs and checks the observed native session lifetimes. The Node clock includes session lookup, any native setup and automatic eviction. The standard `typescript` driver retains Rust-controlled placement and separate open commands.
 
 Rust launches one [Node host](../bench/src/host.ts) per trial. It stays up through CLI restarts. A worker in the host owns one adapter instance. Codex can multiplex threads within that instance, while each Claude conversation uses a separate process. The [bridge](../src/node.rs) routes simultaneous commands by ID, checks the worker, session and turn, and passes streamed text and tool receipts back through Rust validation. The direct Claude control uses the same fixture and host as the SDK adapter.
 
 | Measurement | Boundary |
 | --- | --- |
 | `first_text_ms`, `turn_complete_ms` | Rust prompt or wave start until Rust receives the first text or terminal frame. Includes bridge traffic and any setup inside that interval |
-| `stream.adapter_first_text_ms`, `stream.adapter_complete_ms` | Inside Node, from `session.prompt()` until the host observes text or completes event and result handling. Excludes opening the session |
+| `stream.adapter_first_text_ms`, `stream.adapter_complete_ms` | Inside Node, from the prompt request until the host observes text or completes event and result handling. Includes opening the session only for the two application drivers |
 | `trials.jsonl` → `node.startup_ms`, `node.shutdown_ms` | Host spawn through module imports and handshake, and final host exit after all CLI workers close. Both are outside prompt and service times |
 | `node.ping_ms` | Median of five empty request round trips before the trial. This is a control for IPC overhead, with a much smaller payload than a real prompt |
 | `node_bytes` | Host memory sampled once per completed turn or concurrent wave. CLI measurements keep their original scope |

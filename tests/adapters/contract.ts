@@ -1,4 +1,10 @@
-import type { Agent, Harness, SessionRef, TurnResult } from "@lil-tech/harness-kit"
+import {
+  createSessionManager,
+  type Agent,
+  type Harness,
+  type SessionRef,
+  type TurnResult,
+} from "@lil-tech/harness-kit"
 import { createCodex } from "@lil-tech/harness-kit/codex"
 import { createClaudeCode } from "@lil-tech/harness-kit/claude-code"
 
@@ -45,4 +51,37 @@ async function check(ref: SessionRef<"codex">) {
   await ask(claude, options.cwd, new AbortController().signal)
 }
 
-export { check }
+async function managed() {
+  const manager = createSessionManager({
+    adapters: { codex: createCodex, claude: createClaudeCode },
+    policies: {
+      codex: { strategy: "bounded-pool", poolSize: 2 },
+      claude: { maxIdleSessions: 4, idleTimeoutMs: 60_000 },
+    },
+  })
+  const key = { id: "chat", cwd: process.cwd() }
+  const session = manager.session({ agent: "claude", ...key })
+  const saved: SessionRef<"claude-code"> | null = session.ref
+  if (saved) await createClaudeCode().resume(saved, key)
+  // @ts-expect-error The adapter alias is part of the manager's key.
+  manager.session({ agent: "claude-code", ...key })
+  // @ts-expect-error A Codex reference cannot point to a Claude transcript.
+  await createClaudeCode().resume(manager.session({ agent: "codex", ...key }).ref!, key)
+  createSessionManager({
+    adapters: { claude: createClaudeCode },
+    // @ts-expect-error Claude does not support multiplexing sessions.
+    policies: { claude: { strategy: "shared" } },
+  })
+  createSessionManager({
+    adapters: { codex: createCodex },
+    // @ts-expect-error A bounded pool requires a size.
+    policies: { codex: { strategy: "bounded-pool" } },
+  })
+  // @ts-expect-error Adapter factories must match the configured agent.
+  createSessionManager({ adapters: { codex: createClaudeCode } })
+  // @ts-expect-error A policy cannot register a missing adapter.
+  createSessionManager({ adapters: { codex: createCodex }, policies: { claude: {} } })
+  await manager.close()
+}
+
+export { check, managed }

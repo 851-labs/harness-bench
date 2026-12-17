@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Instant};
 use tokio::{process::Command, sync::mpsc, task::JoinHandle};
 
-use crate::{plan::Plan, trial::ms};
+use crate::{plan::Plan, policy::Strategy, trial::ms};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Versions {
@@ -104,6 +104,36 @@ pub struct Host {
     pump: JoinHandle<Result<()>>,
 }
 
+/// Observed by wrapping the same public harness factories for both applications.
+/// The process which served the turn may already have been released at settlement.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Placement {
+    pub observations: Vec<Observation>,
+    pub servers: usize,
+    pub retained: Vec<u32>,
+    pub loaded: usize,
+    pub evicted: Option<usize>,
+}
+
+impl Placement {
+    pub fn bytes(&self) -> Option<u64> {
+        self.retained
+            .iter()
+            .copied()
+            .map(crate::memory::bytes)
+            .sum()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Observation {
+    pub pid: u32,
+    pub startup_ms: Option<f64>,
+    pub open_ms: Option<f64>,
+}
+
 impl Drop for Host {
     fn drop(&mut self) {
         // Process::drop tears down the whole group if the trial timed out.
@@ -187,6 +217,43 @@ impl Host {
         Ok(Worker { pid, link })
     }
 
+    pub async fn configure(&self, strategy: Strategy, plan: &Plan) -> Result<()> {
+        self.link
+            .as_ref()
+            .context("driver closed")?
+            .call(json!({"method":"configure","strategy":strategy,"maxIdle":plan.lru_size,"poolSize":plan.pool_size}))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn application_turns(
+        &self,
+        cwds: &[&Path],
+        turns: &[Turn],
+        tool: Option<&ToolCall>,
+    ) -> Result<(Vec<Outcome>, Placement)> {
+        let link = self.link.as_ref().context("driver closed")?;
+        let (outcomes, response) = link.prompts(turns, tool, None, Some(cwds)).await?;
+        let placement: Placement = serde_json::from_value(response)?;
+        let valid = |pid: &u32| *pid > 1 && *pid != self.stats.pid;
+        ensure!(
+            placement.observations.len() == turns.len()
+                && placement.observations.iter().all(|o| valid(&o.pid))
+                && placement.retained.iter().all(valid),
+            "missing or invalid application PID"
+        );
+        Ok((outcomes, placement))
+    }
+
+    pub async fn close_application(&self) -> Result<()> {
+        self.link
+            .as_ref()
+            .context("driver closed")?
+            .call(json!({"method":"close"}))
+            .await?;
+        Ok(())
+    }
+
     pub async fn stop(mut self) -> Result<Stats> {
         let start = Instant::now();
         self.link.take();
@@ -231,27 +298,42 @@ impl Worker {
     }
 
     pub async fn batch(&self, turns: &[Turn], tool: Option<&ToolCall>) -> Result<Vec<Outcome>> {
+        Ok(self
+            .link
+            .prompts(turns, tool, Some(self.pid), None)
+            .await?
+            .0)
+    }
+}
+
+impl Link {
+    async fn prompts(
+        &self,
+        turns: &[Turn],
+        tool: Option<&ToolCall>,
+        pid: Option<u32>,
+        cwds: Option<&[&Path]>,
+    ) -> Result<(Vec<Outcome>, Value)> {
         let inputs: Vec<_> = turns
             .iter()
             .map(|t| json!({"id":t.thread,"text":t.prompt,"interrupt":t.interrupt}))
             .collect();
         let mut frames = self
-            .link
-            .send(json!({"method":"prompt","pid":self.pid,"turns":inputs}))
+            .send(json!({"method":"prompt","pid":pid,"cwds":cwds,"turns":inputs}))
             .await?;
         let mut streams: Vec<_> = turns.iter().map(|_| Some(Stream::default())).collect();
         let mut interrupts = vec![None; turns.len()];
         let mut results: Vec<Option<Outcome>> = turns.iter().map(|_| None).collect();
-        loop {
+        let response = loop {
             let frame = receive(&mut frames).await?;
             let b = frame.body;
             if b["event"] == "ok" {
-                break;
+                break b;
             }
             let i = b["index"].as_u64().context("missing turn index")? as usize;
             let turn = turns.get(i).context("bad turn index")?;
             ensure!(
-                b["id"] == turn.thread && b["pid"] == self.pid,
+                b["id"] == turn.thread && b["pid"] == json!(pid),
                 "crossed driver reply"
             );
             let stream = streams[i].as_mut().context("event after turn completed")?;
@@ -316,10 +398,11 @@ impl Worker {
                 }
                 _ => bail!("unexpected driver event {}", b["event"]),
             }
-        }
-        results
+        };
+        let outcomes = results
             .into_iter()
             .map(|r| r.context("missing driver result"))
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok((outcomes, response))
     }
 }

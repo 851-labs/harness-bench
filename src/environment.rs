@@ -60,6 +60,10 @@ impl TrialEnv {
         Client::launch(self.harness, self.command(binary), cwd, session, existing).await
     }
 
+    pub fn host(&self) -> Result<&node::Host> {
+        self.host.as_ref().context("missing application host")
+    }
+
     pub fn node_bytes(&self) -> Option<u64> {
         self.host.as_ref().and_then(|h| memory::bytes(h.stats.pid))
     }
