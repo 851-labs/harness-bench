@@ -1,6 +1,6 @@
 # harness-bench
 
-[View benchmarks](https://851-labs.github.io/harness-bench/) · [Methodology](docs/methodology.md) · [Publish results](docs/publishing.md)
+[View benchmarks](https://harness-bench.851.workers.dev/) · [Methodology](docs/methodology.md) · [Publish results](docs/publishing.md)
 
 Compare how **Codex, Claude Code and OpenCode** use time and memory as you start processes, reuse sessions, handle concurrent prompts and recover from failures. A local Rust server checks the entire conversation and streams deterministic replies. No model account, API key, external server or JavaScript runtime is required by the benchmark.
 
@@ -87,11 +87,14 @@ Compare runs on the same host with matching versions, replay settings and machin
 ## Publish results
 
 ```sh
-harness-bench export --output docs/benchmarks.json results/codex results/claude results/opencode
-python3 -m http.server --bind 127.0.0.1 --directory docs 8000
+harness-bench export --output site/benchmarks.json results/codex results/claude results/opencode
+cd site
+npm ci
+npm run build
+npm run preview
 ```
 
-The [static site](docs/index.html) reads one [aggregate JSON file](docs/benchmarks.json) with no frontend build step. Only commit results you intend to publish. See [publishing](docs/publishing.md) for the collection script and validation checks.
+The [site](site/) uses TanStack Start to render static pages from one [aggregate JSON file](site/benchmarks.json). Only the site needs Node.js. See [publishing](docs/publishing.md) for the collection script, validation checks and Cloudflare deployment.
 
 ## Development
 

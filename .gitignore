@@ -1,3 +1,10 @@
 /target/
 /results/
+/.wrangler/
+.dev.vars*
+.env*
 .DS_Store
+/site/node_modules/
+/site/dist/
+/site/.tanstack/
+/site/.wrangler/
