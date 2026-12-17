@@ -1,6 +1,6 @@
-import type { Agent, Harness, SessionRef, TurnResult } from "@lil-harness-kit/core"
-import { createCodex } from "@lil-harness-kit/codex"
-import { createClaudeCode } from "@lil-harness-kit/claude-code"
+import type { Agent, Harness, SessionRef, TurnResult } from "@lil-tech/harness-kit/core"
+import { createCodex } from "@lil-tech/harness-kit/codex"
+import { createClaudeCode } from "@lil-tech/harness-kit/claude-code"
 
 async function ask<A extends Agent>(
   client: Harness<A>,

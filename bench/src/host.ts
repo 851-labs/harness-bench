@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createInterface } from "node:readline"
-import type { Harness, Session, SessionOptions } from "@lil-harness-kit/core"
+import type { Harness, Session, SessionOptions } from "@lil-tech/harness-kit/core"
 
 type Input = { id: string; text: string; interrupt: boolean }
 type Command = { seq: number } & (
@@ -29,17 +29,16 @@ function version(path: string) {
   return JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8")).version as string
 }
 
-const codex = agent === "codex" ? await import("@lil-harness-kit/codex") : undefined
+const codex = agent === "codex" ? await import("@lil-tech/harness-kit/codex") : undefined
 const claude =
   agent === "claude" && driver === "typescript"
-    ? await import("@lil-harness-kit/claude-code")
+    ? await import("@lil-tech/harness-kit/claude-code")
     : undefined
 const direct = driver === "typescript-cli" ? await import("./direct.js") : undefined
-const adapter = agent === "codex" ? "codex" : "claude-code"
 const sdk = claude
   ? version(new URL("package.json", import.meta.resolve("@anthropic-ai/claude-agent-sdk")).href)
   : undefined
-const kitVersion = version("../../packages/" + adapter + "/package.json")
+const kitVersion = version("../../packages/harness-kit/package.json")
 
 if (codex) {
   assert(process.env.CODEX_HOME)

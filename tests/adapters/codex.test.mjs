@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
-import { createCodex } from "@lil-harness-kit/codex"
+import { createCodex } from "@lil-tech/harness-kit/codex"
 
 const cwd = process.cwd()
 const executable = fileURLToPath(new URL("./fake-codex.mjs", import.meta.url))

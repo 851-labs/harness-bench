@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process"
 import type { Readable, Writable } from "node:stream"
-import { HarnessError } from "@lil-harness-kit/core"
-import { deadline, failure } from "@lil-harness-kit/core/adapter"
+import { HarnessError } from "../core/index.js"
+import { deadline, failure } from "../core/adapter.js"
 
 type Json = Record<string, unknown>
 type RequestId = string | number

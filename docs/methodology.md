@@ -16,12 +16,12 @@ The runner excludes itself, the replay thread and MCP helpers. If it cannot iden
 
 ## TypeScript drivers
 
-The default `--driver rust` talks directly to each CLI. The optional [TypeScript adapters](adapters.md) use the same Rust plans, temporary homes, loopback server, expected transcripts, timers and result checks. Build the workspaces with `npm ci && npm run build` in the checkout used to build the Rust binary.
+The default `--driver rust` talks directly to each CLI. The optional [TypeScript adapters](adapters.md) use the same Rust plans, temporary homes, loopback server, expected transcripts, timers and result checks. Build the package and Node host with `npm ci && npm run build` in the checkout used to build the Rust binary.
 
 | Driver | Codex | Claude Code |
 | --- | --- | --- |
 | `rust` | Native app-server client | Native stream-json client |
-| `typescript` | Public Codex package | Public Claude Code package using the Agent SDK |
+| `typescript` | `@lil-tech/harness-kit/codex` | `@lil-tech/harness-kit/claude-code` using the Agent SDK |
 | `typescript-cli` | Unavailable | Benchmark-only stream-json control in Node |
 
 TypeScript supports the agent's lifecycle and idle strategies, steady load, head-of-line blocking, cancellation, text, streaming, long context and MCP. The crash, dynamic tool, provider-error and disconnect probes use native clients. OpenCode has a Rust driver only. Check the resolved plan with `--dry-run`. Site exports keep the native baseline separate.

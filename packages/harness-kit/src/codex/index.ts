@@ -1,13 +1,13 @@
 import { resolve } from "node:path"
-import { HarnessError, type Harness } from "@lil-harness-kit/core"
-import { abortable, checkSignal, createHarness, type Connect } from "@lil-harness-kit/core/adapter"
+import { HarnessError, type Harness } from "../core/index.js"
+import { abortable, checkSignal, createHarness, type Connect } from "../core/adapter.js"
 import { Rpc, type Inbox, identifier, object } from "./rpc.js"
 import { CodexSession } from "./session.js"
 
 interface CodexOptions {
   executable?: string
   /** Replaces the child environment. Defaults to a snapshot of process.env. */
-  env?: NodeJS.ProcessEnv
+  env?: Record<string, string | undefined>
   model?: string
   modelProvider?: string
   sandbox?: "read-only" | "workspace-write"

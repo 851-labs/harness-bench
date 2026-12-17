@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
-import { createClaudeCode } from "@lil-harness-kit/claude-code"
+import { createClaudeCode } from "@lil-tech/harness-kit/claude-code"
 
 const executable = fileURLToPath(new URL("./fake-claude.mjs", import.meta.url))
 const run = (name, fn) => test(name, { timeout: 6500 }, fn)

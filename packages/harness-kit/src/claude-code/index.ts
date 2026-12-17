@@ -9,7 +9,7 @@ import {
   type Query,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk"
-import { HarnessError, type Harness, type SessionOptions } from "@lil-harness-kit/core"
+import { HarnessError, type Harness, type SessionOptions } from "../core/index.js"
 import {
   type ActiveTurn,
   SessionBase,
@@ -17,13 +17,13 @@ import {
   checkSignal,
   createHarness,
   deadline,
-} from "@lil-harness-kit/core/adapter"
+} from "../core/adapter.js"
 import { ClaudeMessages } from "./messages.js"
 
 interface ClaudeCodeOptions {
   executable?: string
   /** Replaces the child environment. Defaults to a snapshot of process.env. */
-  env?: NodeJS.ProcessEnv
+  env?: Record<string, string | undefined>
   model?: string
   systemPrompt?: string
   tools?: string[]

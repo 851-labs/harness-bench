@@ -1,6 +1,6 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
-import { HarnessError } from "@lil-harness-kit/core"
-import type { ActiveTurn } from "@lil-harness-kit/core/adapter"
+import { HarnessError } from "../core/index.js"
+import type { ActiveTurn } from "../core/adapter.js"
 
 // The SDK emits incremental events and a snapshot for the same content block.
 class ClaudeMessages {

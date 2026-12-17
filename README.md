@@ -6,10 +6,18 @@ Run **Codex and Claude Code** from a TypeScript app with one session API. Use th
 
 ## Use an adapter
 
-The v0.6 packages are private npm workspaces in this checkout. Use Node.js 22.14+ and run `npm ci && npm run build` at the repository root. Install the CLI you want to use. **Application calls use the CLI's own account and can incur charges.** For local replay, skip to [benchmark the adapters](#benchmark-the-adapters).
+Install [`@lil-tech/harness-kit`](https://www.npmjs.com/package/@lil-tech/harness-kit) with Node.js 22.14+ and put the CLI you want to use on PATH. Core and Codex have no runtime dependencies. For Claude Code, install the Claude Agent SDK alongside the package.
+
+```sh
+npm install @lil-tech/harness-kit
+# Add this only for Claude Code
+npm install @anthropic-ai/claude-agent-sdk@^0.3.348
+```
+
+**Application calls use the CLI's own account and can incur charges.** For local replay, skip to [benchmark the adapters](#benchmark-the-adapters).
 
 ```ts
-import { createCodex } from "@lil-harness-kit/codex"
+import { createCodex } from "@lil-tech/harness-kit/codex"
 
 const harness = createCodex()
 try {
@@ -25,13 +33,15 @@ try {
 }
 ```
 
-Use `createClaudeCode()` from `@lil-harness-kit/claude-code` for the same flow through the official Claude Agent SDK. The [core](packages/core/src/index.ts) has no runtime dependencies. The Codex adapter talks directly to app-server and depends only on core. See [session reuse, permissions and cancellation](docs/adapters.md).
+Use `createClaudeCode()` from `@lil-tech/harness-kit/claude-code` for the same flow with Claude Code. Import shared types from `@lil-tech/harness-kit/core`. See [session reuse, permissions and cancellation](docs/adapters.md).
 
 ## Benchmark the adapters
 
-With the packages built, install Rust 1.88+ and the native CLIs. The existing Rust runner controls both TypeScript drivers. Run these commands from the checkout.
+Install Rust 1.88+ and the native CLIs. The Rust runner controls both TypeScript drivers. Run these commands from the checkout.
 
 ```sh
+npm ci
+npm run build
 cargo run --locked --release -- run --harness codex --driver typescript --strategy shared
 cargo run --locked --release -- run --harness claude --driver typescript
 cargo run --locked --release -- run --harness claude --driver typescript-cli
@@ -139,13 +149,14 @@ The [site](site/) uses TanStack Start to render static pages from one [aggregate
 ```sh
 npm ci
 npm test
+npm run test:package  # Install the tarball in an isolated app
 npm run format:check
 npm run test:live  # Node, Codex and Claude Code with loopback replay
 
 cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
-# All live tests need built TS packages and all three CLIs on PATH.
+# All live tests need the built TS package and all three CLIs on PATH.
 cargo test --workspace --locked -- --include-ignored --test-threads=1
 cargo tree --workspace --locked --depth 1
 ```

@@ -1,0 +1,63 @@
+{
+  "name": "@lil-tech/harness-kit",
+  "version": "0.6.0",
+  "description": "Run Codex and Claude Code with one TypeScript API for streaming, permissions, cancellation and session resume.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/851-labs/lil-harness-kit.git",
+    "directory": "packages/harness-kit"
+  },
+  "homepage": "https://harness-kit.lil.tech/",
+  "bugs": {
+    "url": "https://github.com/851-labs/lil-harness-kit/issues"
+  },
+  "keywords": [
+    "codex",
+    "claude-code",
+    "coding-agents",
+    "harness",
+    "typescript"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "types": "./dist/core/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js"
+    },
+    "./codex": {
+      "types": "./dist/codex/index.d.ts",
+      "import": "./dist/codex/index.js"
+    },
+    "./claude-code": {
+      "types": "./dist/claude-code/index.d.ts",
+      "import": "./dist/claude-code/index.js"
+    }
+  },
+  "peerDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.348"
+  },
+  "peerDependenciesMeta": {
+    "@anthropic-ai/claude-agent-sdk": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "prepack": "tsc -b"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

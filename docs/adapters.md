@@ -2,20 +2,28 @@
 
 Use the same application code for a Codex thread or a Claude Code conversation. The application owns workspace selection, account boundaries, UI and storage. The adapter owns the process, the native conversation and the current turn.
 
-| Local workspace | Entry point | Runtime dependencies |
+| Import path | API | External runtime dependencies |
 | --- | --- | --- |
-| [core](../packages/core/src/index.ts) | `@lil-harness-kit/core` | None |
-| [codex](../packages/codex/src/index.ts) | `createCodex(options?)` | Core |
-| [claude-code](../packages/claude-code/src/index.ts) | `createClaudeCode(options?)` | Core and the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript) |
+| [`@lil-tech/harness-kit/core`](../packages/harness-kit/src/core/index.ts) | Types and `HarnessError` | None |
+| [`@lil-tech/harness-kit/codex`](../packages/harness-kit/src/codex/index.ts) | `createCodex(options?)` | None |
+| [`@lil-tech/harness-kit/claude-code`](../packages/harness-kit/src/claude-code/index.ts) | `createClaudeCode(options?)` | [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript) |
 
-These are private ESM workspaces for v0.6. The package names are local until publication. Run `npm ci` and `npm run build` at the root with Node.js 22.14+ and npm. The site has a separate install. You can use the adapters without Rust, the benchmark bridge or an Effect runtime. The Claude SDK brings its own peer and optional dependencies. Install the native `codex` or `claude` executable on PATH or supply `executable` explicitly.
+Install `@lil-tech/harness-kit` once. All three paths are ESM exports of that package. The package root also exposes the core API. Use Node.js 22.14+ and install the native `codex` or `claude` executable on PATH, or supply `executable` explicitly.
+
+```sh
+npm install @lil-tech/harness-kit
+# For Claude Code, add the optional SDK peer
+npm install @anthropic-ai/claude-agent-sdk@^0.3.348
+```
+
+Apps can use the adapters without Rust, the benchmark bridge or an Effect runtime. The SDK brings its own peer and optional dependencies. TypeScript apps using Claude Code need `@types/node` for the SDK declarations. To develop the package in this repository, run `npm ci && npm run build` at the root.
 
 ## A conversation
 
 This is application code. It can use the CLI's configured account, tools and model. Use [local replay](methodology.md#typescript-drivers) for offline experiments.
 
 ```ts
-import { createClaudeCode } from "@lil-harness-kit/claude-code"
+import { createClaudeCode } from "@lil-tech/harness-kit/claude-code"
 
 const harness = createClaudeCode()
 const options = { cwd: process.cwd() }
@@ -70,14 +78,14 @@ Save the JSON pair `{ agent, id }` alongside your own workspace and profile iden
 
 The event stream has one reader. You may ignore it or leave a loop early and still await the result. The adapter keeps reading the provider. A backlog over 2,048 unread events raises `overflow` for the reader. `turn.result` remains independent. Text includes top-level assistant output across tool rounds. Tool payloads are provider-specific. Providers report usage at different points, so avoid summing every update.
 
-An open failure rejects with a `HarnessError`. A turn resolves once to `completed` with text, `cancelled`, or `failed` with a code and message. See [the full type contract](../packages/core/src/index.ts) and [a type-checked consumer](../tests/adapters/contract.ts).
+An open failure rejects with a `HarnessError`. A turn resolves once to `completed` with text, `cancelled`, or `failed` with a code and message. See [the full type contract](../packages/harness-kit/src/core/index.ts) and [a type-checked consumer](../tests/adapters/contract.ts).
 
 ## Permissions
 
 The callback runs only when the native CLI asks. Keep the CLI's own sandbox, tool list and workspace policy configured for the application. An omitted, rejected or invalid callback denies the request. A pending UI should dismiss when its signal aborts.
 
 ```ts
-import type { SessionOptions } from "@lil-harness-kit/core"
+import type { SessionOptions } from "@lil-tech/harness-kit/core"
 
 const options: SessionOptions = {
   cwd: process.cwd(),
@@ -93,4 +101,4 @@ The only affirmative answer is `"allow-once"`. The adapters grant no persistent 
 
 ## Testing
 
-`npm test` type-checks the public API and exercises the packages with controlled local CLI peers, including the real Claude SDK. `npm run test:live` uses the installed CLIs against private temporary homes and the Rust loopback server. It checks lifecycle policies, idle release, concurrent cancellations, streaming and MCP tools. See [benchmark methodology](methodology.md#typescript-drivers) for the direct CLI comparison.
+`npm test` type-checks the public API and exercises the adapters with controlled local CLI peers, including the real Claude SDK. `npm run test:package` installs the tarball in an isolated app and checks that core and Codex work without the SDK or Node type definitions. `npm run test:live` uses the installed CLIs against private temporary homes and the Rust loopback server. It checks lifecycle policies, idle release, concurrent cancellations, streaming and MCP tools. See [benchmark methodology](methodology.md#typescript-drivers) for the direct CLI comparison.

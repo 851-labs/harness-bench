@@ -4,8 +4,8 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { createInterface } from "node:readline"
-import { HarnessError } from "@lil-harness-kit/core"
-import { type ActiveTurn, SessionBase, createHarness } from "@lil-harness-kit/core/adapter"
+import { HarnessError } from "@lil-tech/harness-kit/core"
+import { type ActiveTurn, SessionBase, createHarness } from "#harness-internals"
 
 class Direct extends SessionBase<"claude-code"> {
   readonly child

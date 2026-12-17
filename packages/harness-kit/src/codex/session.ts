@@ -1,5 +1,5 @@
-import { HarnessError, type SessionOptions } from "@lil-harness-kit/core"
-import { type ActiveTurn, SessionBase, deadline, failure } from "@lil-harness-kit/core/adapter"
+import { HarnessError, type SessionOptions } from "../core/index.js"
+import { type ActiveTurn, SessionBase, deadline, failure } from "../core/adapter.js"
 import { type Json, type RequestId, type Rpc, object, identifier } from "./rpc.js"
 
 function input(text: string) {

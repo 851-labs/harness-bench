@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { ActiveTurn, SessionBase, createHarness } from "@lil-harness-kit/core/adapter"
+import { ActiveTurn, SessionBase, createHarness } from "#harness-internals"
 
 function turn() {
   return new ActiveTurn(
