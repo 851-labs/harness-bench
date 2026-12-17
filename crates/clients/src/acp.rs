@@ -1,5 +1,5 @@
-//! OpenCode v2 ACP. One agent owns a private server and can multiplex
-//! sessions. Prompt acknowledgements are terminal and can arrive out of order.
+//! Direct ACP v1 baseline. One agent can multiplex several sessions.
+//! Prompt acknowledgements are terminal and can arrive out of order.
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
@@ -17,6 +17,8 @@ pub struct Client {
     process: Process,
     seq: u64,
     model: String,
+    restore: Option<&'static str>,
+    can_close: bool,
 }
 
 fn request(id: u64, method: &str, params: Value) -> Value {
@@ -32,20 +34,25 @@ fn prompt(id: u64, session: &str, text: &str) -> Value {
 }
 
 fn check_model(result: &Value, model: &str) -> Result<()> {
-    ensure!(
-        result["configOptions"]
-            .as_array()
-            .is_some_and(|options| options
+    let selected = result["configOptions"]
+        .as_array()
+        .and_then(|options| {
+            options
                 .iter()
-                .any(|o| o["id"] == "model" && o["currentValue"] == model)),
-        "OpenCode did not select the isolated local replay model. Use OpenCode v2 with ACP config options"
+                .find(|o| o["id"] == "model" || o["category"] == "model")
+        })
+        .map(|o| &o["currentValue"])
+        .unwrap_or(&result["models"]["currentModelId"]);
+    ensure!(
+        selected == model,
+        "ACP selected {selected} instead of the isolated replay model {model}"
     );
     Ok(())
 }
 
 fn result(body: &Value) -> Result<&Value> {
     if let Some(error) = body.get("error") {
-        bail!("OpenCode ACP error: {}", error["message"]);
+        bail!("ACP error: {}", error["message"]);
     }
     body.get("result").context("missing ACP result")
 }
@@ -126,16 +133,46 @@ impl Active {
 }
 
 impl Client {
-    pub async fn launch(mut command: Command, model: &str) -> Result<Self> {
+    pub async fn launch(mut command: Command, model: &str, auth: Option<&str>) -> Result<Self> {
         let mut client = Self {
-            process: Process::launch(command.arg("acp"))?,
+            process: Process::launch(&mut command)?,
+            restore: None,
+            can_close: false,
             seq: 0,
             model: model.to_owned(),
         };
-        let init=client.call("initialize",json!({
-            "protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"harness-bench","version":env!("CARGO_PKG_VERSION")}
-        })).await?;
+        let init = client
+            .call(
+                "initialize",
+                json!({
+                    "protocolVersion":1,
+                    "clientCapabilities":{"elicitation":{"form":{}}},
+                    "clientInfo":{"name":"harness-bench","version":env!("CARGO_PKG_VERSION")}
+                }),
+            )
+            .await?;
         ensure!(init["protocolVersion"] == 1, "unsupported ACP protocol");
+        let caps = &init["agentCapabilities"];
+        let sessions = &caps["sessionCapabilities"];
+        client.can_close = sessions["close"].is_object();
+        client.restore = if sessions["resume"].is_object() {
+            Some("session/resume")
+        } else if caps["loadSession"] == true {
+            Some("session/load")
+        } else {
+            None
+        };
+        if let Some(method) = auth {
+            ensure!(
+                init["authMethods"]
+                    .as_array()
+                    .is_some_and(|methods| methods.iter().any(|m| m["id"] == method)),
+                "missing ACP authentication method {method}"
+            );
+            client
+                .call("authenticate", json!({"methodId":method}))
+                .await?;
+        }
         Ok(client)
     }
     pub fn pid(&self) -> Option<u32> {
@@ -153,12 +190,17 @@ impl Client {
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.seq += 1;
+        // session/load streams the saved transcript before replying.
+        let loading = (method == "session/load").then(|| params["sessionId"].clone());
         self.process.send(request(self.seq, method, params)).await?;
         loop {
             let frame = self.next().await?;
             if frame.body.get("method").is_some() {
-                let (_, change) = update(&frame.body)?;
-                ensure!(!is_output(change), "unexpected ACP output outside a prompt");
+                let (id, change) = update(&frame.body)?;
+                ensure!(
+                    !is_output(change) || loading.as_ref().is_some_and(|session| session == id),
+                    "unexpected ACP output outside a prompt"
+                );
                 continue;
             }
             ensure!(frame.body["id"] == self.seq, "uncorrelated ACP reply");
@@ -170,7 +212,7 @@ impl Client {
         let mut params = json!({"cwd":cwd,"mcpServers":[]});
         let method = if let Some(id) = existing {
             params["sessionId"] = json!(id);
-            "session/resume"
+            self.restore.context("ACP agent cannot restore a session")?
         } else {
             "session/new"
         };
@@ -180,15 +222,16 @@ impl Client {
         let id = returned
             .or(existing)
             .filter(|s| !s.is_empty())
-            .context("missing OpenCode session ID")?;
+            .context("missing ACP session ID")?;
         ensure!(
             existing.is_none_or(|wanted| wanted == id),
-            "OpenCode resumed the wrong session"
+            "ACP resumed the wrong session"
         );
         Ok(id.to_owned())
     }
 
     pub async fn close(&mut self, session: &str) -> Result<()> {
+        ensure!(self.can_close, "ACP agent cannot unload a session");
         self.call("session/close", json!({"sessionId":session}))
             .await?;
         Ok(())
@@ -338,6 +381,10 @@ mod tests {
         assert!(check_model(&chosen, "bench/test").is_ok());
         assert!(check_model(&chosen, "other/model").is_err());
         assert!(check_model(&json!({}), "bench/test").is_err());
+        let legacy = json!({"models":{"currentModelId":"legacy-model"}});
+        assert!(check_model(&legacy, "legacy-model").is_ok());
+        let both = json!({"models":legacy["models"],"configOptions":chosen["configOptions"]});
+        assert!(check_model(&both, "legacy-model").is_err());
         assert!(update(&json!({"id":1,"method":"session/request_permission"})).is_err());
     }
     #[test]

@@ -1,7 +1,7 @@
 import { resolve } from "node:path"
 import { HarnessError, type Harness } from "../core/index.js"
 import { abortable, checkSignal, createHarness, type Connect } from "../core/adapter.js"
-import { Rpc, type Inbox, identifier, object } from "./rpc.js"
+import { Rpc, type Inbox, identifier, object, clientInfo } from "../core/rpc.js"
 import { CodexSession } from "./session.js"
 
 interface CodexOptions {
@@ -66,10 +66,14 @@ function createCodex(options: CodexOptions = {}): CodexHarness {
   }
 
   async function launch() {
-    const rpc = new Rpc(config.executable ?? "codex", config.env, inbox)
+    const rpc = new Rpc(
+      { command: config.executable ?? "codex", args: ["app-server"], env: config.env },
+      inbox,
+    )
     server = rpc
     try {
-      await rpc.initialize()
+      await rpc.call("initialize", { clientInfo, capabilities: { experimentalApi: true } })
+      rpc.notify("initialized")
       if (rpc.pid) config.onSpawn?.(rpc.pid)
       return rpc
     } catch (error) {

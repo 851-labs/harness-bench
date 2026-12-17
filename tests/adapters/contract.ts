@@ -5,6 +5,7 @@ import {
   type SessionRef,
   type TurnResult,
 } from "@lil-tech/harness-kit"
+import { acp } from "@lil-tech/harness-kit/acp"
 import { createCodex } from "@lil-tech/harness-kit/codex"
 import { createClaudeCode } from "@lil-tech/harness-kit/claude-code"
 
@@ -84,4 +85,40 @@ async function managed() {
   await manager.close()
 }
 
-export { check, managed }
+async function protocol() {
+  const opencode = acp({ command: "opencode", args: ["acp"] })
+  const manager = createSessionManager({
+    adapters: {
+      opencode,
+      gemini: acp({ command: "gemini", args: ["--acp"] }),
+      antigravity: acp({ command: "agy", args: ["acp"] }),
+      codex: createCodex,
+      claude: createClaudeCode,
+    },
+    policies: {
+      gemini: { strategy: "shared" },
+      opencode: { strategy: "bounded-pool", poolSize: 2 },
+    },
+  })
+  const key = { id: "chat", cwd: process.cwd() }
+  const chat = manager.session({
+    ...key,
+    agent: "opencode",
+    onQuestion: async ({ message }) => ({ text: message }),
+  })
+  const ref: SessionRef<"acp"> | null = chat.ref
+  const worker = opencode()
+  if (ref) await worker.resume(ref, key)
+  // @ts-expect-error The alias must be registered.
+  manager.session({ ...key, agent: "other" })
+  // @ts-expect-error ACP references cannot be used with a Codex worker.
+  if (ref) await createCodex().resume(ref, key)
+  // @ts-expect-error A named ACP factory cannot be a Codex worker.
+  createSessionManager({ adapters: { opencode: createCodex } })
+  // @ts-expect-error Reserved adapter names keep their native types.
+  createSessionManager({ adapters: { claude: opencode } })
+  await worker.close()
+  await manager.close()
+}
+
+export { check, managed, protocol }

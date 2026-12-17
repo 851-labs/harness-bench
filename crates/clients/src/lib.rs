@@ -1,8 +1,8 @@
 //! Native, streaming stdio transports. The benchmark owns policy and deadlines.
 
+pub mod acp;
 pub mod claude;
 pub mod codex;
-pub mod opencode;
 pub mod stdio;
 
 use std::time::Instant;

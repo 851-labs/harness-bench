@@ -34,6 +34,7 @@ class Conversation {
   constructor(
     readonly key: SessionKey,
     readonly permission: SessionOptions["onPermission"],
+    readonly question: SessionOptions["onQuestion"],
     private readonly pool: Pool,
     store: SessionStore,
     private readonly report: (error: HarnessError) => void,
@@ -46,6 +47,9 @@ class Conversation {
       key,
       get ref() {
         return conversation.ref
+      },
+      get models() {
+        return conversation.#live?.session.models
       },
       get persistenceError() {
         return conversation.#refs.error
@@ -130,6 +134,14 @@ class Conversation {
         const turn = this.#active
         if (!turn || valid.aborted) return "deny"
         return permission({ ...request, turnId: turn.id }, valid)
+      }
+    }
+    const question = this.question
+    if (question) {
+      options.onQuestion = async (request, valid) => {
+        const turn = this.#active
+        if (!turn || valid.aborted) return null
+        return question({ ...request, turnId: turn.id }, valid)
       }
     }
     let session

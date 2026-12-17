@@ -1,7 +1,7 @@
 {
   "name": "@lil-tech/harness-kit",
-  "version": "0.7.0",
-  "description": "Manage Codex and Claude Code sessions in TypeScript with streaming, permissions, cancellation, automatic eviction and resume.",
+  "version": "0.8.0",
+  "description": "Manage Codex, Claude Code and ACP sessions in TypeScript with streaming, permissions, cancellation, automatic eviction and resume.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -15,6 +15,7 @@
   "keywords": [
     "codex",
     "claude-code",
+    "acp",
     "coding-agents",
     "harness",
     "typescript"
@@ -31,6 +32,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./acp": {
+      "types": "./dist/acp/index.d.ts",
+      "import": "./dist/acp/index.js"
     },
     "./codex": {
       "types": "./dist/codex/index.d.ts",

@@ -44,9 +44,10 @@ impl Driver {
         }
         use Strategy::*;
         match harness {
-            Harness::Codex => &[Shared, PerWorkspace, PerSession, PerTurn],
+            Harness::Codex | Harness::OpenCode | Harness::Gemini | Harness::Antigravity => {
+                &[Shared, PerWorkspace, PerSession, PerTurn]
+            }
             Harness::Claude => &[PerSession, PerTurn],
-            Harness::OpenCode => &[],
         }
     }
 
@@ -55,6 +56,9 @@ impl Driver {
         match (self, suite) {
             (Self::Rust, _) => harness.scenarios(suite),
             (_, Suite::Concurrency) => &[Steady, HeadOfLine, Cancel],
+            (_, Suite::Workloads) if matches!(harness, Harness::Gemini | Harness::Antigravity) => {
+                harness.scenarios(suite)
+            }
             (_, Suite::Workloads) => &[Text, Stream, LongContext, Mcp],
             _ => &[Steady],
         }
@@ -201,10 +205,6 @@ impl Plan {
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.driver.is_rust() || self.harness != Harness::OpenCode,
-            "the TypeScript driver supports Codex and Claude Code only"
-        );
         ensure!(
             self.driver != Driver::TypescriptCli || self.harness == Harness::Claude,
             "--driver typescript-cli requires --harness claude"

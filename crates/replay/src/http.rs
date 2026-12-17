@@ -21,11 +21,24 @@ fn request(mut reader: impl BufRead, api: Api) -> io::Result<Value> {
     let mut headers = (&mut reader).take(MAX_HEADER);
     let mut line = String::new();
     headers.read_line(&mut line)?;
+    let mut model = None;
     let allowed = match api {
         Api::Responses => matches!(
             line.trim_end(),
             "POST /v1/responses HTTP/1.1" | "POST /responses HTTP/1.1"
         ),
+        Api::Gemini | Api::Antigravity => {
+            model = line
+                .trim_end()
+                .strip_prefix("POST /v1beta/models/")
+                .and_then(|path| path.strip_suffix(":streamGenerateContent?alt=sse HTTP/1.1"))
+                .filter(|name| {
+                    *name == api.model()
+                        || (api == Api::Antigravity && *name == super::generate::TITLE_MODEL)
+                })
+                .map(str::to_owned);
+            model.is_some()
+        }
         Api::Claude | Api::OpenCode => matches!(
             line.trim_end(),
             "POST /v1/messages HTTP/1.1" | "POST /v1/messages?beta=true HTTP/1.1"
@@ -64,7 +77,16 @@ fn request(mut reader: impl BufRead, api: Api) -> io::Result<Value> {
         .ok_or_else(|| invalid("missing or oversized Content-Length"))?;
     let mut body = vec![0; len];
     reader.read_exact(&mut body)?;
-    Ok(serde_json::from_slice(&body)?)
+    let mut data: Value = serde_json::from_slice(&body)?;
+    if let Some(model) = model {
+        let payload = data
+            .as_object_mut()
+            .ok_or_else(|| invalid("expected GenerateContent object"))?;
+        if payload.insert("model".into(), model.into()).is_some() {
+            return Err(invalid("duplicate GenerateContent model"));
+        }
+    }
+    Ok(data)
 }
 
 #[derive(Default)]
@@ -120,7 +142,14 @@ pub fn serve(
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
     socket.set_nodelay(true)?;
-    let result = request(BufReader::new(&socket), api).and_then(|body| {
+    let mut reader = BufReader::new(&socket);
+    // After a cancellation, Gemini CLI's HTTP pool may open a replacement
+    // socket and close it without sending a request. Any bytes still go
+    // through the strict parser. Receipt validation requires every turn.
+    if api == Api::Gemini && reader.fill_buf()?.is_empty() {
+        return Ok(());
+    }
+    let result = request(reader, api).and_then(|body| {
         respond(&body).ok_or_else(|| invalid("unexpected replay request or thread history"))
     });
     let response = match result {
@@ -156,7 +185,8 @@ pub fn serve(
     // chunk does not accumulate throughout the stream.
     let mut due = Instant::now() + Duration::from_millis(response.first_ms);
     for event in response.data.split_inclusive("\n\n") {
-        let delta = event.starts_with("event: response.output_text.delta\n")
+        let delta = event.starts_with("data: ")
+            || event.starts_with("event: response.output_text.delta\n")
             || (event.starts_with("event: content_block_delta\n")
                 && event.contains("\"type\":\"text_delta\""));
         if delta {
@@ -198,6 +228,26 @@ mod tests {
                 "{header}"
             );
         }
+    }
+
+    #[test]
+    fn generate_content_checks_the_stream_route_and_model() {
+        let post = |model: &str, body: &str, api| {
+            let data = format!(
+                "POST /v1beta/models/{model}:streamGenerateContent?alt=sse HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            request(data.as_bytes(), api)
+        };
+        assert_eq!(
+            post(Api::Gemini.model(), "{}", Api::Gemini).unwrap()["model"],
+            Api::Gemini.model()
+        );
+        assert!(post(Api::Gemini.model(), r#"{"model":"other"}"#, Api::Gemini).is_err());
+        assert!(post(Api::Antigravity.model(), "{}", Api::Gemini).is_err());
+        assert!(post(super::super::generate::TITLE_MODEL, "{}", Api::Antigravity).is_ok());
+        assert!(post(super::super::generate::TITLE_MODEL, "{}", Api::Gemini).is_err());
+        assert!(post("wrong", "{}", Api::Antigravity).is_err());
     }
 
     #[test]

@@ -99,6 +99,7 @@ async fn dispatch(mut process: Process, mut requests: mpsc::Receiver<Request>) -
 }
 
 pub struct Host {
+    harness: crate::harness::Harness,
     pub stats: Stats,
     link: Option<Link>,
     pump: JoinHandle<Result<()>>,
@@ -117,11 +118,11 @@ pub struct Placement {
 }
 
 impl Placement {
-    pub fn bytes(&self) -> Option<u64> {
+    pub fn bytes(&self, harness: crate::harness::Harness) -> Option<u64> {
         self.retained
             .iter()
             .copied()
-            .map(crate::memory::bytes)
+            .map(|pid| harness.measure(pid, crate::memory::bytes))
             .sum()
     }
 }
@@ -156,8 +157,11 @@ impl Host {
             .arg(script)
             .arg(plan.driver.name())
             .arg(plan.harness.binary())
-            .arg(src.get_program())
-            .args(src.get_args());
+            .arg(src.get_program());
+        if let Some((model, auth)) = plan.harness.acp_settings() {
+            cmd.arg(model).arg(auth.unwrap_or_default());
+        }
+        cmd.args(src.get_args());
         let start = Instant::now();
         let mut process = Process::launch(&mut cmd)
             .context("starting Node.js. Install Node.js 22.14+ and run bun install --frozen-lockfile && bun run build")?;
@@ -185,6 +189,7 @@ impl Host {
         pings.sort_by(f64::total_cmp);
         let (tx, rx) = mpsc::channel(64);
         Ok(Self {
+            harness: plan.harness,
             stats: Stats {
                 pid,
                 versions: Versions {
@@ -214,7 +219,11 @@ impl Host {
             .await?;
         let pid = u32::try_from(reply["pid"].as_u64().context("missing CLI PID")?)?;
         ensure!(pid > 1 && pid != self.stats.pid, "wrong CLI PID");
-        Ok(Worker { pid, link })
+        Ok(Worker {
+            pid,
+            link,
+            harness: self.harness,
+        })
     }
 
     pub async fn configure(&self, strategy: Strategy, plan: &Plan) -> Result<()> {
@@ -266,6 +275,7 @@ impl Host {
 
 pub struct Worker {
     pub pid: u32,
+    pub harness: crate::harness::Harness,
     link: Link,
 }
 

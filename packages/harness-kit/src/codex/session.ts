@@ -1,6 +1,6 @@
 import { HarnessError, type SessionOptions } from "../core/index.js"
 import { type ActiveTurn, SessionBase, deadline, failure } from "../core/adapter.js"
-import { type Json, type RequestId, type Rpc, object, identifier } from "./rpc.js"
+import { type Json, type RequestId, type Rpc, object, identifier } from "../core/rpc.js"
 
 function input(text: string) {
   return [{ type: "text", text }]

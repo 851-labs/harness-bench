@@ -33,12 +33,13 @@ class Pool {
     policy: SessionPolicy = {},
   ) {
     const codex = name === "codex"
-    this.agent = codex ? "codex" : "claude-code"
+    const claude = name === "claude" || name === "claude-code"
+    this.agent = codex ? "codex" : claude ? "claude-code" : "acp"
     this.#strategy =
       policy.strategy === undefined ? (codex ? "shared" : "per-session") : policy.strategy
     if (
       !["shared", "per-workspace", "per-session", "bounded-pool"].includes(this.#strategy) ||
-      (!codex && this.#strategy !== "per-session")
+      (claude && this.#strategy !== "per-session")
     )
       throw new TypeError(`Unsupported strategy for ${name}`)
     if (this.#strategy !== "bounded-pool" && policy.poolSize !== undefined)

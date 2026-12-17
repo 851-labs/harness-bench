@@ -32,12 +32,13 @@ const RUN_HELP: &str = r#"Run a harness against deterministic local responses.
   harness-bench run [OPTIONS]
 
   --suite NAME        lifecycle (default), idle, concurrency or workloads
-  --harness NAME      codex (default), claude or opencode
+  --harness NAME      codex (default), claude, opencode, gemini or antigravity
   --driver NAME       rust (default), typescript, typescript-cli (Claude only),
                       typescript-primitives or typescript-manager
                       Build TS drivers with bun install --frozen-lockfile
                       followed by bun run build. Codex uses app-server.
                       Claude uses the SDK or the direct CLI control.
+                      OpenCode, Gemini and Antigravity use ACP.
   --sessions LIST     Conversations per case (default 4)
   --workspaces N      Working directories in rotation (default min(2, sessions))
   --turns N           Prompts per conversation (default 3)
@@ -47,8 +48,10 @@ const RUN_HELP: &str = r#"Run a harness against deterministic local responses.
   --timeout-secs N    Deadline per operation, excluding idle waits (default 30)
   --output, --out DIR New result directory (default results/<timestamp>-<pid>)
   --codex PATH        Codex executable (default codex)
-  --claude PATH        Claude Code executable (default claude)
-  --opencode PATH      OpenCode v2 executable (default opencode)
+  --claude PATH       Claude Code executable (default claude)
+  --opencode PATH     OpenCode v2 executable (default opencode)
+  --gemini PATH       Gemini CLI executable (default gemini)
+  --agy PATH          Antigravity CLI executable (default agy)
   --dry-run           Print the resolved plan as JSON without starting a harness
   -h, --help          Print help
 
@@ -86,12 +89,14 @@ Replay controls for all suites
 Claude Code supports per-turn and per-session, keep-alive and shutdown-after-idle,
 per-session concurrency without crash, and text, stream, long-context and mcp.
 OpenCode v2 supports all strategies and scenarios except tool and disconnect.
+Gemini CLI and Antigravity support all lifecycle and idle strategies, steady,
+head-of-line and cancel, and text, stream and long-context via GenerateContent.
 TypeScript supports lifecycle, idle, steady, head-of-line, cancel, text, stream,
 long-context and mcp, subject to each agent's capabilities.
 The primitives and manager drivers let the application own native sessions.
 Lifecycle and workloads support shared, per-workspace, per-session or per-turn
-for Codex and per-session or per-turn for Claude. --lru-size caps idle sessions
-(default 32 for Codex, 4 for Claude). Per-turn always retains zero. Concurrency
+for Codex and ACP, and per-session or per-turn for Claude. --lru-size caps idle sessions
+(default 32 for Codex, 4 otherwise). Per-turn always retains zero. Concurrency
 retains all sessions and includes native setup in the first wave of each chat.
 Lists use commas. Use --dry-run to check the number of trials and idle time."#;
 
@@ -267,7 +272,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
             "--turns" => turns = number()?.into(),
             "--repeats" => repeats = Some(usize::from(number()?)),
             "--timeout-secs" => timeout_secs = number()?,
-            "--codex" | "--claude" | "--opencode" => {
+            "--codex" | "--claude" | "--opencode" | "--gemini" | "--agy" | "--antigravity" => {
                 ensure!(path.is_none(), "choose a single harness executable");
                 path = Some((flag, value()?.into()));
             }
@@ -302,7 +307,8 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
     let binary = match path {
         Some((flag, path)) => {
             ensure!(
-                flag.trim_start_matches('-') == harness.binary(),
+                flag.trim_start_matches('-') == harness.binary()
+                    || (flag == "--antigravity" && harness == Harness::Antigravity),
                 "{flag} requires --harness {}",
                 flag.trim_start_matches('-')
             );
@@ -328,7 +334,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
         "--lru-size requires --suite idle or an application driver with lifecycle or workloads"
     );
     if driver.application() && !seen.contains("--lru-size") {
-        lru_size = if harness == Harness::Claude { 4 } else { 32 };
+        lru_size = if harness == Harness::Codex { 32 } else { 4 };
     }
     ensure!(
         matches!(suite, Suite::Idle | Suite::Concurrency) || !seen.contains("--pool-size"),

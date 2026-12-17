@@ -6,6 +6,7 @@ import {
   type Harness,
   type Session,
   type SessionOptions,
+  type SessionManager,
   type SessionRef,
 } from "@lil-tech/harness-kit"
 
@@ -78,7 +79,7 @@ function primitives(
 
 function managed(
   create: () => Harness,
-  agent: "codex" | "claude",
+  agent: "codex" | "claude" | "acp",
   strategy: Strategy,
   maxIdle: number,
   poolSize: number,
@@ -87,46 +88,55 @@ function managed(
   const onError = (error: Error) => {
     errors.push(error)
   }
-  const maxIdleSessions = maxIdle
-  if (agent === "codex") {
-    const manager = createSessionManager({
-      adapters: { codex: () => create() as Harness<"codex"> },
-      policies: {
-        codex:
-          strategy === "bounded-pool"
-            ? { strategy, poolSize, maxIdleSessions }
-            : { strategy: strategy === "per-turn" ? "per-session" : strategy, maxIdleSessions },
-      },
-      onError,
-    })
+  function use<K extends string>(name: K, manager: SessionManager<K>): Application {
     return {
-      session: (id, options) => manager.session({ agent, id, ...options }),
+      session: (id, options) => manager.session({ agent: name, id, ...options }),
       async close() {
         await manager.close()
         assert.deepEqual(errors, [])
       },
     }
   }
-  assert(strategy === "per-session" || strategy === "per-turn")
-  const manager = createSessionManager({
-    adapters: { claude: () => create() as Harness<"claude-code"> },
-    policies: { claude: { maxIdleSessions } },
-    onError,
-  })
-  return {
-    session: (id, options) => manager.session({ agent, id, ...options }),
-    async close() {
-      await manager.close()
-      assert.deepEqual(errors, [])
-    },
+  const maxIdleSessions = maxIdle
+  if (agent === "claude") {
+    assert(strategy === "per-session" || strategy === "per-turn")
+    return use(
+      agent,
+      createSessionManager({
+        adapters: { claude: () => create() as Harness<"claude-code"> },
+        policies: { claude: { maxIdleSessions } },
+        onError,
+      }),
+    )
   }
+  const policy =
+    strategy === "bounded-pool"
+      ? ({ strategy, poolSize, maxIdleSessions } as const)
+      : ({ strategy: strategy === "per-turn" ? "per-session" : strategy, maxIdleSessions } as const)
+  if (agent === "codex")
+    return use(
+      agent,
+      createSessionManager({
+        adapters: { codex: () => create() as Harness<"codex"> },
+        policies: { codex: policy },
+        onError,
+      }),
+    )
+  return use(
+    agent,
+    createSessionManager({
+      adapters: { acp: () => create() as Harness<"acp"> },
+      policies: { acp: policy },
+      onError,
+    }),
+  )
 }
 
 // Observe actual factory calls. Map logical chat IDs to native IDs after each
 // reply, including parallel replies whose open operations finish out of order.
 function application(
   factory: Factory,
-  agent: "codex" | "claude",
+  agent: "codex" | "claude" | "acp",
   driver: string,
   strategy: Strategy,
   limit: number,

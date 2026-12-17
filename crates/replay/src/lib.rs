@@ -1,12 +1,13 @@
-//! Local Responses and Messages API replay. Counters are shared across connections. Socket
+//! Local Responses, Messages and GenerateContent API replay. Counters are shared across connections. Socket
 //! reads, transcript parsing, pacing and writes never hold the counter lock.
 
+mod generate;
 mod http;
 mod messages;
 mod protocol;
 pub mod tool;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{
@@ -20,6 +21,7 @@ use http::Response;
 pub use protocol::{answer, input, prompt, text};
 use serde_json::{Value, json};
 
+pub const GENERATE_ENGINE: &str = "rust-generate-content-v1";
 pub const ENGINE: &str = "rust-responses-v3";
 pub const MESSAGES_ENGINE: &str = "rust-messages-v1";
 
@@ -29,12 +31,15 @@ pub enum Api {
     Responses,
     Claude,
     OpenCode,
+    Gemini,
+    Antigravity,
 }
 
 impl Api {
     pub fn engine(self) -> &'static str {
         match self {
             Self::Responses => ENGINE,
+            Self::Gemini | Self::Antigravity => GENERATE_ENGINE,
             _ => MESSAGES_ENGINE,
         }
     }
@@ -43,6 +48,8 @@ impl Api {
             Self::Responses => "gpt-5.4",
             Self::Claude => "claude-sonnet-4-6",
             Self::OpenCode => "bench",
+            Self::Gemini => "gemini-2.5-flash",
+            Self::Antigravity => "gemini-3.1-pro-preview",
         }
     }
     pub fn mcp_name(self) -> &'static str {
@@ -50,6 +57,7 @@ impl Api {
             Self::Responses => tool::NAME,
             Self::Claude => "mcp__bench__bench_echo",
             Self::OpenCode => "bench_bench_echo",
+            Self::Gemini | Self::Antigravity => "bench_echo",
         }
     }
 }
@@ -96,6 +104,7 @@ pub struct Config {
 #[derive(Default)]
 struct Counters {
     counts: BTreeMap<String, usize>,
+    titles: BTreeSet<usize>,
     probes: usize,
 }
 
@@ -120,8 +129,19 @@ impl Script {
         let model = body["model"].as_str()?;
         let config = self.config;
         let scenario = config.scenario;
-        let messages = config.api != Api::Responses;
-        if messages && model != config.api.model() {
+        let messages = matches!(config.api, Api::Claude | Api::OpenCode);
+        let generate = matches!(config.api, Api::Gemini | Api::Antigravity);
+        if config.api == Api::Antigravity && model == generate::TITLE_MODEL {
+            let session = generate::title(body, config)?;
+            if !self.counters.lock().ok()?.titles.insert(session) {
+                return None;
+            }
+            return Some(Response {
+                data: generate::stream(model, session, 0, Config::default(), false),
+                ..Default::default()
+            });
+        }
+        if (messages || generate) && model != config.api.model() {
             return None;
         }
         let probe = body["stream"] == true
@@ -130,7 +150,9 @@ impl Script {
             } else {
                 body["input"].as_array()?.last()?["content"][0]["text"] == PROBE
             };
-        let stream = if messages {
+        let stream = if generate {
+            generate::stream
+        } else if messages {
             messages::stream
         } else {
             protocol::stream
@@ -157,7 +179,9 @@ impl Script {
                 ..Default::default()
             });
         }
-        let (session, turn, returned) = if messages {
+        let (session, turn, returned) = if generate {
+            generate::identify(body, config)?
+        } else if messages {
             messages::identify(body, config)?
         } else {
             protocol::identify(body, config)?
@@ -199,10 +223,21 @@ impl Script {
     }
 
     fn serve(&self, socket: TcpStream, stop: &AtomicBool) -> io::Result<()> {
-        let n = self.active.fetch_add(1, Ordering::AcqRel) + 1;
-        self.peak.fetch_max(n, Ordering::AcqRel);
-        let result = http::serve(socket, stop, self.config.api, |body| self.respond(body));
-        self.active.fetch_sub(1, Ordering::AcqRel);
+        // Overlap is a property of validated turn streams. An idle socket or
+        // Antigravity's background title must not satisfy the concurrency check.
+        let mut counted = false;
+        let result = http::serve(socket, stop, self.config.api, |body| {
+            let response = self.respond(body)?;
+            if self.config.api != Api::Antigravity || body["model"] != generate::TITLE_MODEL {
+                counted = true;
+                let n = self.active.fetch_add(1, Ordering::AcqRel) + 1;
+                self.peak.fetch_max(n, Ordering::AcqRel);
+            }
+            Some(response)
+        });
+        if counted {
+            self.active.fetch_sub(1, Ordering::AcqRel);
+        }
         result
     }
 
@@ -225,6 +260,7 @@ impl Script {
         Ok(json!({
             "requests": c.counts.values().sum::<usize>() + c.probes,
             "by_session": c.counts,
+            "title_requests": c.titles.len(),
             "probes":c.probes,
             "tool_calls": if tools {self.config.sessions*self.config.turns} else {0},
             "max_connections":self.peak.into_inner(),
@@ -263,7 +299,12 @@ fn listen(listener: TcpListener, script: &Script, stop: &AtomicBool) -> io::Resu
             }
             // Allow a held cancellation probe and an outgoing connection
             // finishing its last write to overlap the next wave.
-            if workers.len() >= script.config.concurrency + 2 {
+            let limit = if script.config.api == Api::Antigravity {
+                2 * script.config.concurrency
+            } else {
+                script.config.concurrency
+            };
+            if workers.len() >= limit + 2 {
                 return Err(io::Error::other("too many simultaneous replay connections"));
             }
             workers.push(

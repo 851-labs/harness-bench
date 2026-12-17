@@ -113,6 +113,17 @@ enabled = false
                 ),
             )?;
         }
+        if harness == Harness::Gemini {
+            let state = home.path().join(".gemini");
+            fs::create_dir(&state)?;
+            fs::write(state.join("settings.json"), json!({
+                "security":{"auth":{"selectedType":"gemini-api-key"},"folderTrust":{"enabled":false}},
+                "general":{"enableAutoUpdate":false,"enableAutoUpdateNotification":false},
+                "telemetry":{"enabled":false},
+                "privacy":{"usageStatisticsEnabled":false},
+                "model":{"name":harness.api().model()}
+            }).to_string())?;
+        }
         let workspaces = (1..=workspaces)
             .map(|i| {
                 let path = home.path().join(format!("workspace-{i:04}"));
@@ -154,6 +165,18 @@ enabled = false
                         .args(["--allowedTools", api.mcp_name()]);
                 }
             }
+            Harness::Gemini | Harness::Antigravity => {
+                cmd.env(
+                    "GOOGLE_GEMINI_BASE_URL",
+                    self.url.strip_suffix("/v1").expect("loopback replay URL"),
+                )
+                .env("GEMINI_API_KEY", REPLAY_KEY);
+                if self.harness == Harness::Gemini {
+                    cmd.arg("--acp");
+                } else {
+                    cmd.args(["acp", "--disable-telemetry"]);
+                }
+            }
             Harness::OpenCode => {
                 let mut cfg = json!({
                     "model":OPEN_CODE_MODEL,
@@ -168,7 +191,8 @@ enabled = false
                 if let Some(exe) = &self.mcp {
                     cfg["mcp"] = json!({"servers":{"bench":{"type":"local","command":[exe,crate::mock_mcp::ARG],"protocol":"legacy","codemode":false}}});
                 }
-                cmd.env("OPENCODE_CONFIG_CONTENT", cfg.to_string())
+                cmd.arg("acp")
+                    .env("OPENCODE_CONFIG_CONTENT", cfg.to_string())
                     .env("BENCH_KEY", REPLAY_KEY);
             }
         }
@@ -215,6 +239,12 @@ fn isolated(harness: Harness, executable: &Path, home: &Path) -> Command {
                 .env("DISABLE_AUTOUPDATER", "1")
                 .env("DISABLE_TELEMETRY", "1")
                 .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+        }
+        Harness::Gemini | Harness::Antigravity => {
+            cmd.env("GEMINI_CLI_HOME", home)
+                .env("GEMINI_CLI_NO_RELAUNCH", "true")
+                .env("GEMINI_CLI_DISABLE_AUTO_UPDATE", "true")
+                .env("GEMINI_TELEMETRY_ENABLED", "false");
         }
         Harness::OpenCode => {
             cmd.env("XDG_CONFIG_HOME", home.join(".config"))

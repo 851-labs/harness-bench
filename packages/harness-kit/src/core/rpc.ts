@@ -1,7 +1,17 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process"
 import type { Readable, Writable } from "node:stream"
-import { HarnessError } from "../core/index.js"
-import { deadline, failure } from "../core/adapter.js"
+import { HarnessError } from "./index.js"
+import { deadline, failure } from "./adapter.js"
+
+const clientInfo = { name: "lil-harness-kit", title: "lil-harness-kit", version: "0.8.0" }
+
+type ProcessOptions = {
+  command: string
+  args: readonly string[]
+  env: NodeJS.ProcessEnv
+  cwd?: string
+  jsonrpc?: boolean
+}
 
 type Json = Record<string, unknown>
 type RequestId = string | number
@@ -13,14 +23,14 @@ type Inbox = {
 
 function object(value: unknown): Json {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new HarnessError("protocol", "Expected a Codex JSON object")
+    throw new HarnessError("protocol", "Expected a JSON object")
   }
   return value as Json
 }
 
 function identifier(value: unknown): string {
   if (typeof value !== "string" || !value)
-    throw new HarnessError("protocol", "Missing Codex identifier")
+    throw new HarnessError("protocol", "Missing RPC identifier")
   return value
 }
 
@@ -40,19 +50,19 @@ class Rpc {
   #closed: HarnessError | undefined
 
   constructor(
-    executable: string,
-    env: NodeJS.ProcessEnv,
+    private readonly options: ProcessOptions,
     private readonly inbox: Inbox,
   ) {
-    const child = spawn(executable, ["app-server"], {
-      env,
+    const child = spawn(options.command, options.args, {
+      env: options.env,
+      cwd: options.cwd,
       stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,
     })
     this.#child = child
     this.#exit = new Promise((resolve) => {
       child.once("close", (code, signal) => {
-        this.#fail(new HarnessError("transport", "Codex exited (" + (signal ?? code) + ")"))
+        this.#fail(new HarnessError("transport", "Agent exited (" + (signal ?? code) + ")"))
         resolve()
       })
     })
@@ -71,10 +81,10 @@ class Rpc {
         }
         this.#checkSize()
       } catch (error) {
-        this.#fail(new HarnessError("protocol", "Invalid Codex frame", { cause: error }))
+        this.#fail(new HarnessError("protocol", "Invalid RPC frame", { cause: error }))
       }
     })
-    child.stdout.once("end", () => this.#fail(new HarnessError("transport", "Codex closed stdout")))
+    child.stdout.once("end", () => this.#fail(new HarnessError("transport", "Agent closed stdout")))
   }
 
   get pid() {
@@ -85,7 +95,7 @@ class Rpc {
   }
 
   #checkSize() {
-    if (this.#line.length > maxFrame) throw new HarnessError("protocol", "Oversized Codex frame")
+    if (this.#line.length > maxFrame) throw new HarnessError("protocol", "Oversized RPC frame")
   }
 
   #fail(error: HarnessError) {
@@ -100,10 +110,13 @@ class Rpc {
 
   #write(message: Json) {
     if (this.#closed) throw this.#closed
-    this.#child.stdin.write(JSON.stringify(message) + "\n")
+    const frame = this.options.jsonrpc ? { jsonrpc: "2.0", ...message } : message
+    this.#child.stdin.write(JSON.stringify(frame) + "\n")
   }
 
   #receive(frame: Json) {
+    if (this.options.jsonrpc && frame.jsonrpc !== "2.0")
+      throw new HarnessError("protocol", "Invalid JSON-RPC version")
     const { id, method } = frame
     if (typeof method === "string") {
       const params = object(frame.params ?? {})
@@ -112,7 +125,7 @@ class Rpc {
         return
       }
       if (typeof id !== "number" && typeof id !== "string")
-        throw new HarnessError("protocol", "Invalid Codex request ID")
+        throw new HarnessError("protocol", "Invalid RPC request ID")
       void this.inbox
         .request(method, params, id)
         .then((result) => {
@@ -124,22 +137,25 @@ class Rpc {
       return
     }
     const call = typeof id === "number" ? this.#pending.get(id) : undefined
-    if (!call) throw new HarnessError("protocol", "Unexpected Codex RPC response")
+    if (!call) throw new HarnessError("protocol", "Unexpected RPC response")
+    if ("error" in frame === "result" in frame)
+      throw new HarnessError("protocol", "Invalid RPC response")
     if (frame.error) {
       const error = object(frame.error)
-      call.reject(new HarnessError("agent", String(error.message ?? "Codex request failed")))
-    } else call.resolve(object(frame.result))
+      call.reject(new HarnessError("agent", String(error.message ?? "Agent request failed")))
+    } else call.resolve(this.options.jsonrpc && frame.result === null ? {} : object(frame.result))
     this.#pending.delete(id as number)
   }
 
-  async call(method: string, params: Json): Promise<Json> {
+  async call(method: string, params: Json, timeoutMs: number | null = 30_000): Promise<Json> {
     const id = ++this.#next
     const result = new Promise<Json>((resolve, reject) => {
       this.#pending.set(id, { resolve, reject })
       this.#write({ id, method, params })
     })
     try {
-      return await deadline(result, 30_000, "Codex did not respond to " + method)
+      if (timeoutMs === null) return await result
+      return await deadline(result, timeoutMs, "Agent did not respond to " + method)
     } catch (cause) {
       const error = failure(cause)
       if (error.code !== "agent") this.#fail(error)
@@ -149,23 +165,19 @@ class Rpc {
     }
   }
 
-  async initialize() {
-    await this.call("initialize", {
-      clientInfo: { name: "lil-harness-kit", title: "lil-harness-kit", version: "0.7.0" },
-      capabilities: { experimentalApi: true },
-    })
-    this.#write({ method: "initialized" })
+  notify(method: string, params?: Json) {
+    this.#write({ method, params })
   }
 
   async close() {
     if (!this.#closed) {
-      this.#closed = new HarnessError("closed", "Codex connection closed")
+      this.#closed = new HarnessError("closed", "Agent connection closed")
       for (const call of this.#pending.values()) call.reject(this.#closed)
       this.#pending.clear()
       this.#child.stdin.end()
     }
     try {
-      await deadline(this.#exit, 2000, "Codex shutdown timed out")
+      await deadline(this.#exit, 2000, "Agent shutdown timed out")
     } catch {
       this.#child.kill("SIGKILL")
       await this.#exit
@@ -173,5 +185,5 @@ class Rpc {
   }
 }
 
-export { Rpc, identifier, object }
+export { Rpc, clientInfo, identifier, object }
 export type { Inbox, Json, RequestId }

@@ -18,7 +18,7 @@ function createSessionManager<K extends AdapterName>(
   const { adapters, policies, onError } = options
   const pools = new Map<AdapterName, Pool>()
   for (const name of Object.keys(adapters) as K[]) {
-    if (!["codex", "claude", "claude-code"].includes(name) || typeof adapters[name] !== "function")
+    if (!name.trim() || typeof adapters[name] !== "function")
       throw new TypeError(`Invalid adapter: ${name}`)
     pools.set(name, new Pool(name, adapters[name], policies?.[name]))
   }
@@ -32,7 +32,13 @@ function createSessionManager<K extends AdapterName>(
   let closing: Promise<void> | undefined
 
   function session<Name extends K>(options: ManagedSessionOptions<Name>): ManagedSession<Name>
-  function session({ agent, id, cwd, onPermission }: ManagedSessionOptions<K>): ManagedSession {
+  function session({
+    agent,
+    id,
+    cwd,
+    onPermission,
+    onQuestion,
+  }: ManagedSessionOptions<K>): ManagedSession {
     if (closing) throw new HarnessError("closed", "Session manager closed")
     const pool = pools.get(agent)
     if (!pool) throw new TypeError(`No adapter configured for ${agent}`)
@@ -45,6 +51,8 @@ function createSessionManager<K extends AdapterName>(
       if (conversation.closing) throw new HarnessError("busy", "Session is closing")
       if (conversation.permission !== onPermission)
         throw new HarnessError("busy", "Session already has a different permission handler")
+      if (conversation.question !== onQuestion)
+        throw new HarnessError("busy", "Session already has a different question handler")
     } else {
       const report = (error: HarnessError) => {
         // User callbacks cannot break cancellation or native cleanup.
@@ -52,7 +60,7 @@ function createSessionManager<K extends AdapterName>(
           void Promise.resolve(onError?.(error, key)).catch(() => {})
         } catch {}
       }
-      conversation = new Conversation(key, onPermission, pool, store, report, () =>
+      conversation = new Conversation(key, onPermission, onQuestion, pool, store, report, () =>
         conversations.delete(index),
       )
       conversations.set(index, conversation)

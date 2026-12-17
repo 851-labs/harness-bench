@@ -155,7 +155,7 @@ impl Runner<'_> {
             placement.retained.len() == slots,
             "wrong number of retained processes"
         );
-        let retained_bytes = placement.bytes();
+        let retained_bytes = placement.bytes(plan.harness);
         Ok(Sample {
             node_bytes: self.env.node_bytes(),
             stream: Stream::from(&reply),

@@ -261,7 +261,7 @@ impl Runner<'_> {
                 replies,
                 servers: placement.servers,
                 loaded_threads: placement.loaded,
-                bytes: placement.bytes(),
+                bytes: placement.bytes(plan.harness),
             });
         }
         let mut groups: BTreeMap<usize, Vec<(usize, Turn)>> = BTreeMap::new();

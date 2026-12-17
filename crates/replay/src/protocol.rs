@@ -43,7 +43,13 @@ pub fn answer(session: usize, turn: usize) -> String {
 pub fn text(session: usize, turn: usize, reply_bytes: usize) -> String {
     let mut value = answer(session, turn);
     if reply_bytes > value.len() {
-        value.push_str(&" abcdefghijklmnop".repeat((reply_bytes - value.len()).div_ceil(17)));
+        // A repeated filler trips the Gemini CLI loop detector. Use unique
+        // deterministic blocks at the same byte length on every transport.
+        let mut index = 0;
+        while value.len() < reply_bytes {
+            write!(value, " item-{index:08}").unwrap();
+            index += 1;
+        }
         value.truncate(reply_bytes);
         if value.ends_with(' ') {
             value.pop();
@@ -144,7 +150,7 @@ pub fn identify(body: &Value, config: Config) -> Option<(usize, usize, bool)> {
     ))
 }
 
-/// Both wire formats use the exact same ASCII chunks.
+/// All wire formats use the exact same ASCII chunks.
 pub(super) fn chunks(text: &str, chunk_bytes: usize) -> impl Iterator<Item = &str> {
     let mut rest = text;
     std::iter::from_fn(move || {

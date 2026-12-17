@@ -1,7 +1,7 @@
 {
   "name": "lil-harness-kit",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "packageManager": "bun@1.4.5",
   "workspaces": {
@@ -40,7 +40,9 @@
     "test": "bun run typecheck && bun test",
     "test:node": "bun run build && node --test tests/adapters/*.test.mjs",
     "test:package": "bun --check scripts/test-package.mjs",
-    "test:live": "bun run build && cargo test --locked --test adapters -- --include-ignored --test-threads=1",
+    "test:live": "bun run build && cargo test --locked --test adapters -- --include-ignored --skip real_acp_adapters --test-threads=1",
+    "test:acp": "bun run build && cargo test --locked --test adapters --test lifecycle _acp -- --ignored --test-threads=1",
+    "bench:acp": "bun run build && cargo build --locked --release && bun scripts/compare.mjs --acp",
     "bench:adapters": "bun run build && cargo build --locked --release && bun scripts/compare.mjs",
     "bench:manager": "bun run build && cargo build --locked --release && bun scripts/compare-manager.mjs",
     "pack": "cd packages/harness-kit && bun pm pack",

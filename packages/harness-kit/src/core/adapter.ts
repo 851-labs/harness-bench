@@ -239,6 +239,9 @@ function createHarness<A extends Agent>(
         get ref() {
           return session.ref
         },
+        get models() {
+          return session.models
+        },
         prompt: (text, opts) => session.prompt(text, opts),
         async close() {
           try {

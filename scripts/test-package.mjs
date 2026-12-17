@@ -21,7 +21,7 @@ try {
   const manifest = await Bun.file(join(kit, "package.json")).text()
   assert.doesNotMatch(manifest, /"(catalog|workspace):/, "Packed dependencies must work with npm")
   const { name, version, exports, peerDependencies, peerDependenciesMeta } = JSON.parse(manifest)
-  assert.deepEqual(Object.keys(exports).sort(), [".", "./claude-code", "./codex"])
+  assert.deepEqual(Object.keys(exports).sort(), [".", "./acp", "./claude-code", "./codex"])
   for (const entry of Object.values(exports)) {
     for (const path of [entry.types, entry.import]) {
       assert(await Bun.file(join(kit, path)).exists(), "Missing " + path)
@@ -36,15 +36,20 @@ try {
     join(dir, "check.ts"),
     `
       import { createSessionManager, HarnessError, type Harness } from "@lil-tech/harness-kit"
+      import { acp } from "@lil-tech/harness-kit/acp"
       import { createCodex } from "@lil-tech/harness-kit/codex"
       if (typeof HarnessError !== "function") throw new Error("Missing HarnessError")
       const client: Harness<"codex"> = createCodex({ env: {} })
       await client.close()
       const manager = createSessionManager({ adapters: {
+        example: acp({ command: "node", args: [${JSON.stringify(resolve("tests/adapters/fake-acp.mjs"))}] }),
         codex: () => createCodex({ executable: ${JSON.stringify(resolve("tests/adapters/fake-codex.mjs"))} }),
       } })
       const session = manager.session({ agent: "codex", cwd: ".", id: "example" })
       try {
+        const custom = manager.session({ agent: "example", cwd: ".", id: "example" })
+        const native = await custom.prompt("hello").result
+        if (native.status !== "completed" || native.text !== "hello") throw new Error("ACP turn failed")
         const result = await session.prompt("hello").result
         if (result.status !== "completed" || result.text !== "hello") throw new Error("Managed turn failed")
       } finally {

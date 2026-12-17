@@ -31,6 +31,36 @@ fn dry_run_resolves_driver_capabilities_without_node() {
     for (args, driver, scenarios) in [
         ("", "rust", vec!["steady"]),
         (
+            "--driver typescript --harness opencode",
+            "typescript",
+            vec!["steady"],
+        ),
+        (
+            "--harness gemini --suite workloads",
+            "rust",
+            vec!["text", "stream", "long-context"],
+        ),
+        (
+            "--harness antigravity --suite concurrency",
+            "rust",
+            vec!["steady", "head-of-line", "cancel"],
+        ),
+        (
+            "--driver typescript-manager --harness opencode",
+            "typescript-manager",
+            vec!["steady"],
+        ),
+        (
+            "--driver typescript-manager --harness gemini",
+            "typescript-manager",
+            vec!["steady"],
+        ),
+        (
+            "--driver typescript-manager --harness antigravity",
+            "typescript-manager",
+            vec!["steady"],
+        ),
+        (
             "--driver typescript --suite concurrency",
             "typescript",
             vec!["steady", "head-of-line", "cancel"],
@@ -71,7 +101,10 @@ fn dry_run_resolves_driver_capabilities_without_node() {
         assert_eq!(doc["driver"], driver);
         match driver {
             "typescript-manager" => {
-                assert_eq!(doc["plans"][0]["lru_size"], 32);
+                assert_eq!(
+                    doc["plans"][0]["lru_size"],
+                    if args.contains("--harness") { 4 } else { 32 }
+                );
                 assert_eq!(
                     doc["plans"][0]["strategies"],
                     serde_json::json!(["shared", "per-workspace", "per-session", "per-turn"])
@@ -96,11 +129,13 @@ fn dry_run_resolves_driver_capabilities_without_node() {
     }
     for args in [
         "--driver typescript-cli",
-        "--driver typescript --harness opencode",
+        "--driver rust --harness gemini --suite concurrency --scenario crash",
+        "--driver rust --harness antigravity --suite workloads --scenario tool",
+        "--driver typescript-cli --harness gemini",
+        "--driver typescript --harness antigravity --suite workloads --scenario mcp",
         "--driver typescript --suite concurrency --scenario crash",
         "--driver typescript --suite workloads --scenario tool",
         "--driver typescript --suite workloads --scenario disconnect",
-        "--driver typescript-manager --harness opencode",
         "--driver typescript-manager --strategy shared-evict",
         "--driver typescript-primitives --harness claude --strategy shared",
         "--driver typescript-primitives --suite idle",
@@ -143,7 +178,7 @@ fn assert_stopped(pid: u64) {
 #[test]
 #[ignore = "requires bun install --frozen-lockfile && bun run build, Codex and Claude Code"]
 fn real_adapters_replay_all_supported_suites() {
-    for (agent, driver) in [
+    exercise_adapters(&[
         ("codex", "typescript"),
         ("claude", "typescript"),
         ("claude", "typescript-cli"),
@@ -151,7 +186,23 @@ fn real_adapters_replay_all_supported_suites() {
         ("claude", "typescript-manager"),
         ("codex", "typescript-primitives"),
         ("claude", "typescript-primitives"),
-    ] {
+    ])
+}
+
+#[test]
+#[ignore = "requires bun run build, opencode, gemini and agy on PATH"]
+fn real_acp_adapters() {
+    for agent in ["opencode", "gemini", "antigravity"] {
+        exercise_adapters(&[
+            (agent, "typescript"),
+            (agent, "typescript-primitives"),
+            (agent, "typescript-manager"),
+        ]);
+    }
+}
+
+fn exercise_adapters(drivers: &[(&str, &str)]) {
+    for &(agent, driver) in drivers {
         let application = matches!(driver, "typescript-manager" | "typescript-primitives");
         for (suite, extra) in [
             ("lifecycle", if application { "--lru-size 1" } else { "" }),
@@ -167,9 +218,13 @@ fn real_adapters_replay_all_supported_suites() {
             }
             let tmp = Scratch::new().unwrap();
             let dir = tmp.path().join("kit results");
-            let out = bench()
+            let mut command = bench();
+            command.arg("run");
+            if application && matches!(agent, "opencode" | "gemini" | "antigravity") {
+                command.args(["--strategy", "shared"]);
+            }
+            let out = command
                 .args([
-                    "run",
                     "--harness",
                     agent,
                     "--driver",
@@ -198,6 +253,10 @@ fn real_adapters_replay_all_supported_suites() {
             let manifest = read(&dir.join("manifest.json"));
             let summary = read(&dir.join("summary.json"));
             assert_eq!(manifest["driver"], driver);
+            if matches!(agent, "gemini" | "antigravity" | "opencode") {
+                assert_eq!(manifest["transport"], "acp");
+                assert_eq!(manifest["harness"], agent);
+            }
             assert_eq!(manifest["node"], summary["node"]);
             assert_eq!(
                 summary["node"]["adapter_version"],
@@ -221,6 +280,13 @@ fn real_adapters_replay_all_supported_suites() {
                 pids.insert(node["pid"].as_u64().unwrap());
                 assert_eq!(trial["replay"]["unknown"], 0);
                 assert_eq!(trial["replay"]["rewrite_misses"], 0);
+                if matches!(agent, "gemini" | "antigravity") {
+                    assert_eq!(trial["replay"]["requests"], 4);
+                    assert_eq!(
+                        trial["replay"]["title_requests"],
+                        if agent == "antigravity" { 2 } else { 0 }
+                    );
+                }
                 if trial["parallel"]["cancellation"].is_object() {
                     cancelled += 1;
                 }
@@ -258,7 +324,7 @@ fn real_adapters_replay_all_supported_suites() {
                 assert_eq!(row["node"]["adapter_complete"]["n"], row["completed"]["n"]);
                 assert_eq!(row["node"]["startup"]["n"], 1);
             }
-            if suite == "workloads" {
+            if suite == "workloads" && !matches!(agent, "gemini" | "antigravity") {
                 assert!(rows.iter().any(|r| r["workload"]["tool"]["n"] == 4));
             }
             let report = bench().arg("report").arg(&dir).output().unwrap();

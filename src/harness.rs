@@ -4,9 +4,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
-use harness_bench_clients::{
-    Failure, Fault, Outcome, Reply, ToolCall, Turn, claude, codex, opencode,
-};
+use harness_bench_clients::{Failure, Fault, Outcome, Reply, ToolCall, Turn, acp, claude, codex};
 use harness_bench_replay::Api;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,14 +25,40 @@ pub enum Harness {
     #[serde(alias = "claude-code")]
     Claude,
     OpenCode,
+    #[serde(alias = "gemini-cli")]
+    Gemini,
+    #[serde(alias = "agy")]
+    Antigravity,
 }
 
 impl Harness {
+    /// Model IDs exposed by ACP can differ from the provider's wire IDs.
+    pub fn acp_settings(self) -> Option<(&'static str, Option<&'static str>)> {
+        match self {
+            Self::OpenCode => Some((OPEN_CODE_MODEL, None)),
+            Self::Gemini => Some((self.api().model(), None)),
+            Self::Antigravity => Some(("gemini-3.1-pro", Some("gemini-api-key"))),
+            _ => None,
+        }
+    }
+    pub fn measure<T: std::ops::Add<Output = T>>(
+        self,
+        pid: u32,
+        read: fn(u32) -> Option<T>,
+    ) -> Option<T> {
+        let root = read(pid)?;
+        if self == Self::OpenCode {
+            return Some(root + read(memory::private_server(pid)?)?);
+        }
+        Some(root)
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude Code",
             Self::OpenCode => "OpenCode",
+            Self::Gemini => "Gemini CLI",
+            Self::Antigravity => "Antigravity",
         }
     }
     pub fn binary(self) -> &'static str {
@@ -42,13 +66,15 @@ impl Harness {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::OpenCode => "opencode",
+            Self::Gemini => "gemini",
+            Self::Antigravity => "agy",
         }
     }
     pub fn transport(self) -> &'static str {
         match self {
             Self::Codex => "app-server",
             Self::Claude => "stream-json",
-            Self::OpenCode => "acp",
+            Self::OpenCode | Self::Gemini | Self::Antigravity => "acp",
         }
     }
     pub fn api(self) -> Api {
@@ -56,11 +82,15 @@ impl Harness {
             Self::Codex => Api::Responses,
             Self::Claude => Api::Claude,
             Self::OpenCode => Api::OpenCode,
+            Self::Gemini => Api::Gemini,
+            Self::Antigravity => Api::Antigravity,
         }
     }
     pub fn memory_scope(self) -> &'static str {
         match self {
             Self::OpenCode => "ACP client and private server",
+            Self::Gemini => "Gemini CLI",
+            Self::Antigravity => "Antigravity CLI",
             Self::Codex => "Codex app-server",
             Self::Claude => "Claude Code CLI",
         }
@@ -80,8 +110,11 @@ impl Harness {
         match (suite, self) {
             (Suite::Workloads, Self::Claude) => &[Text, Stream, LongContext, Mcp],
             (Suite::Workloads, Self::OpenCode) => &[Text, Stream, LongContext, Mcp, ProviderError],
+            (Suite::Workloads, Self::Gemini | Self::Antigravity) => &[Text, Stream, LongContext],
             (Suite::Workloads, Self::Codex) => &Scenario::WORKLOADS,
-            (Suite::Concurrency, Self::Claude) => &[Steady, HeadOfLine, Cancel],
+            (Suite::Concurrency, Self::Claude | Self::Gemini | Self::Antigravity) => {
+                &[Steady, HeadOfLine, Cancel]
+            }
             (Suite::Concurrency, _) => &Scenario::CONCURRENCY,
             _ => &[Steady],
         }
@@ -105,7 +138,7 @@ pub enum Client {
     Node(crate::node::Worker),
     Codex(codex::Client),
     Claude(claude::Client),
-    OpenCode(opencode::Client),
+    Acp(acp::Client, Harness),
 }
 
 impl Client {
@@ -118,8 +151,9 @@ impl Client {
     ) -> Result<Self> {
         Ok(match harness {
             Harness::Codex => Self::Codex(codex::Client::launch(cmd).await?),
-            Harness::OpenCode => {
-                Self::OpenCode(opencode::Client::launch(cmd, OPEN_CODE_MODEL).await?)
+            Harness::OpenCode | Harness::Gemini | Harness::Antigravity => {
+                let (model, auth) = harness.acp_settings().context("missing ACP settings")?;
+                Self::Acp(acp::Client::launch(cmd, model, auth).await?, harness)
             }
             Harness::Claude => {
                 cmd.current_dir(cwd);
@@ -139,16 +173,16 @@ impl Client {
             Self::Node(worker) => Some(worker.pid),
             Self::Codex(c) => c.pid(),
             Self::Claude(c) => c.pid(),
-            Self::OpenCode(c) => c.pid(),
+            Self::Acp(c, _) => c.pid(),
         }
     }
     fn measure<T: std::ops::Add<Output = T>>(&self, read: fn(u32) -> Option<T>) -> Option<T> {
         let pid = self.pid()?;
-        let root = read(pid)?;
-        if matches!(self, Self::OpenCode(_)) {
-            return Some(root + read(memory::private_server(pid)?)?);
+        match self {
+            Self::Acp(_, harness) => harness.measure(pid, read),
+            Self::Node(worker) => worker.harness.measure(pid, read),
+            _ => read(pid),
         }
-        Some(root)
     }
     pub fn bytes(&self) -> Option<u64> {
         self.measure(memory::bytes)
@@ -166,7 +200,7 @@ impl Client {
         match self {
             Self::Node(worker) => worker.open(cwd, existing).await,
             Self::Codex(c) => c.open_with(cwd, PROVIDER, existing, tool).await,
-            Self::OpenCode(c) => c.open(cwd, existing).await,
+            Self::Acp(c, _) => c.open(cwd, existing).await,
             Self::Claude(c) => Ok(c.session().to_owned()),
         }
     }
@@ -174,7 +208,7 @@ impl Client {
         match self {
             Self::Node(worker) => worker.unload(thread).await,
             Self::Codex(c) => c.unload(thread).await,
-            Self::OpenCode(c) => c.close(thread).await,
+            Self::Acp(c, _) => c.close(thread).await,
             Self::Claude(_) => bail!("Claude Code cannot unload an individual session"),
         }
     }
@@ -183,7 +217,7 @@ impl Client {
             Self::Node(worker) => worker.stop().await,
             Self::Codex(c) => c.stop().await,
             Self::Claude(c) => c.stop().await,
-            Self::OpenCode(c) => c.stop().await,
+            Self::Acp(c, _) => c.stop().await,
         }
     }
     pub async fn turn(
@@ -202,7 +236,7 @@ impl Client {
         let results = match self {
             Self::Codex(c) => return c.turn_with(thread, prompt, tool).await,
             Self::Claude(c) => return Ok(c.run(thread, prompt, false, tool.as_ref()).await?.reply),
-            Self::OpenCode(c) => c.batch(&single(), tool.as_ref()).await?,
+            Self::Acp(c, _) => c.batch(&single(), tool.as_ref()).await?,
             Self::Node(c) => c.batch(&single(), tool.as_ref()).await?,
         };
         Ok(results.into_iter().next().context("missing reply")?.reply)
@@ -211,7 +245,7 @@ impl Client {
         match self {
             Self::Node(c) => c.batch(turns, None).await,
             Self::Codex(c) => c.batch(turns).await,
-            Self::OpenCode(c) => c.batch(turns, None).await,
+            Self::Acp(c, _) => c.batch(turns, None).await,
             Self::Claude(c) => {
                 let [turn] = turns else {
                     bail!("only one Claude Code turn per process")
@@ -232,7 +266,7 @@ impl Client {
         match self {
             Self::Node(_) => bail!("crash probe requires a native driver"),
             Self::Codex(c) => c.crash_during_turn(thread, prompt, expected).await,
-            Self::OpenCode(c) => c.crash_during_turn(thread, prompt, expected).await,
+            Self::Acp(c, _) => c.crash_during_turn(thread, prompt, expected).await,
             Self::Claude(_) => bail!("Claude Code cannot run an isolated crash probe"),
         }
     }
@@ -244,7 +278,7 @@ impl Client {
     ) -> Result<Failure> {
         match (self, fault) {
             (Self::Codex(c), f) => c.expect_failure(thread, prompt, f).await,
-            (Self::OpenCode(c), Fault::Provider(marker)) => {
+            (Self::Acp(c, _), Fault::Provider(marker)) => {
                 c.expect_provider_error(thread, prompt, marker).await
             }
             _ => bail!("unsupported fault probe"),

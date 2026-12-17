@@ -509,6 +509,8 @@ fn adapter_selection_is_explicit_and_resolved_before_launch() {
         ("claude", 2, 4),
         ("claude-code", 2, 4),
         ("opencode", 5, 5),
+        ("gemini", 5, 3),
+        ("antigravity", 5, 3),
     ] {
         for (suite, plans, strategies) in [("lifecycle", 1, lifecycle), ("workloads", workloads, 1)]
         {
@@ -555,6 +557,7 @@ fn adapter_selection_is_explicit_and_resolved_before_launch() {
 
 fn adapter_contract(harness: &str) {
     let tmp = Scratch::new().unwrap();
+    let generate = matches!(harness, "gemini" | "antigravity");
     let verify = |suite: &str, extra: &[&str]| {
         let dir = tmp.path().join(suite);
         let mut args = vec![
@@ -576,7 +579,14 @@ fn adapter_contract(harness: &str) {
         assert_eq!(manifest["harness"], harness);
         assert_eq!(manifest["harness_version"], summary["harness_version"]);
         assert!(manifest.get("codex").is_none());
-        assert_eq!(manifest["replay"], harness_bench_replay::MESSAGES_ENGINE);
+        assert_eq!(
+            manifest["replay"],
+            if generate {
+                harness_bench_replay::GENERATE_ENGINE
+            } else {
+                harness_bench_replay::MESSAGES_ENGINE
+            }
+        );
         let samples = lines(&dir.join("samples.jsonl"));
         let trials = lines(&dir.join("trials.jsonl"));
         for t in &trials {
@@ -605,7 +615,7 @@ fn adapter_contract(harness: &str) {
     assert_eq!(&persistent[..2], &persistent[2..]);
     let cold = rows("per-turn");
     assert_ne!(cold[0], cold[2]);
-    if harness == "opencode" {
+    if harness != "claude" {
         let shared = rows("shared-evict");
         assert_eq!(shared.len(), 4);
         assert!(shared.iter().all(|n| *n == shared[0]));
@@ -628,7 +638,7 @@ fn adapter_contract(harness: &str) {
         "concurrency",
         &[
             "--strategy",
-            if harness == "opencode" {
+            if harness != "claude" {
                 "shared"
             } else {
                 "per-session"
@@ -649,6 +659,18 @@ fn adapter_contract(harness: &str) {
         );
     }
     let (samples, workloads) = verify("workloads", &[]);
+    if generate {
+        assert_eq!(workloads.len(), 3);
+        assert_eq!(samples.len(), 12);
+        for trial in workloads {
+            assert_eq!(trial["replay"]["requests"], 4);
+            assert_eq!(
+                trial["replay"]["title_requests"],
+                if harness == "antigravity" { 2 } else { 0 }
+            );
+        }
+        return;
+    }
     assert_eq!(
         samples
             .iter()
@@ -677,4 +699,16 @@ fn live_claude_code() {
 #[ignore = "requires native OpenCode v2 on PATH"]
 fn live_opencode_acp() {
     adapter_contract("opencode");
+}
+
+#[test]
+#[ignore = "requires Gemini CLI on PATH"]
+fn live_gemini_acp() {
+    adapter_contract("gemini");
+}
+
+#[test]
+#[ignore = "requires Antigravity CLI (agy) on PATH"]
+fn live_antigravity_acp() {
+    adapter_contract("antigravity");
 }

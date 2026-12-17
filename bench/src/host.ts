@@ -21,7 +21,9 @@ type Command = { seq: number } & (
 type Worker = { harness: Harness; sessions: Map<string, Session>; initial?: Session }
 
 const [, , driver, agent, file, ...args] = process.argv
-assert(file && (agent === "codex" || agent === "claude"))
+const isAcp = agent === "opencode" || agent === "gemini" || agent === "agy"
+assert(file && (agent === "codex" || agent === "claude" || isAcp))
+const applicationAgent = agent === "codex" || agent === "claude" ? agent : "acp"
 const apps =
   driver === "typescript-manager" || driver === "typescript-primitives"
     ? await import("./application.js")
@@ -41,6 +43,7 @@ function version(path: string) {
   return JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8")).version as string
 }
 
+const acp = isAcp ? (await import("@lil-tech/harness-kit/acp")).acp : undefined
 const codex = agent === "codex" ? await import("@lil-tech/harness-kit/codex") : undefined
 const claude =
   agent === "claude" && driver !== "typescript-cli"
@@ -56,6 +59,15 @@ if (codex) {
   assert(process.env.CODEX_HOME)
   const config = readFileSync(process.env.CODEX_HOME + "/config.toml", "utf8")
   assert.match(config, /base_url = "http:\/\/127\.0\.0\.1:[0-9]+\/v1"/)
+} else if (agent === "opencode") {
+  const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? "{}")
+  assert.equal(config.model, "harness-bench/bench")
+  const settings = config.providers["harness-bench"].settings
+  assert.match(settings.baseURL, /^http:\/\/127\.0\.0\.1:[0-9]+\/v1$/)
+  assert.equal(settings.apiKey, "replay-only")
+} else if (isAcp) {
+  assert.match(process.env.GOOGLE_GEMINI_BASE_URL ?? "", /^http:\/\/127\.0\.0\.1:[0-9]+$/)
+  assert.equal(process.env.GEMINI_API_KEY, "replay-only")
 } else {
   assert.match(process.env.ANTHROPIC_BASE_URL ?? "", /^http:\/\/127\.0\.0\.1:[0-9]+$/)
   assert.equal(process.env.ANTHROPIC_API_KEY, "replay-only")
@@ -82,6 +94,17 @@ function create(onSpawn: (id: number) => void) {
       approvalPolicy: "never",
       waitForThreadClosed: true,
     })
+  }
+  if (acp) {
+    const [model, authMethod, ...commandArgs] = args
+    assert(model)
+    return acp({
+      command: executable,
+      args: commandArgs,
+      onSpawn,
+      model,
+      ...(authMethod && { authMethod }),
+    })()
   }
   const mcp = args.indexOf("--mcp-config")
   return direct
@@ -160,8 +183,15 @@ async function prompt(
 async function handle(cmd: Command): Promise<object> {
   if (cmd.method === "ping") return {}
   if (cmd.method === "configure") {
-    assert(apps && driver && !app && (agent === "codex" || agent === "claude"))
-    app = apps.application(create, agent, driver, cmd.strategy, cmd.maxIdle, cmd.poolSize)
+    assert(apps && driver && !app)
+    app = apps.application(
+      create,
+      applicationAgent,
+      driver,
+      cmd.strategy,
+      cmd.maxIdle,
+      cmd.poolSize,
+    )
     return {}
   }
   if (cmd.method === "close") {
