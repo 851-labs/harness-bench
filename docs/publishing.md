@@ -1,6 +1,8 @@
 # Publish a benchmark
 
-The [benchmark site](https://harness-bench.851.workers.dev/) uses TanStack Start to turn one [JSON export](../site/benchmarks.json) into static HTML. Each comparison has its own link. Cloudflare Workers serves the pages, the Inter font and the original export. The menus work as ordinary links. JavaScript adds keyboard shortcuts and a copy button for each command.
+The [benchmark site](https://harness-bench.851.workers.dev/) uses TanStack Start to turn one [JSON export](../site/benchmarks.json) into a single scrollable report. Select a suite or a scenario to jump to its results. Each metric name also links to a standalone comparison with the definition and reproduction commands. Cloudflare Workers serves the static pages, the Inter font and the original export. JavaScript highlights the current section and adds a copy button to each command.
+
+The opening charts use one worker per session. In each scenario summary, compare the bars across a row. In the detailed tables, each metric has its own scale across the strategies and agents in that test. Bold values mark the best strategy for each agent, including ties at the displayed precision. A dash means the measurement is unavailable. On narrow screens the agents appear across the top, with the metrics grouped by strategy.
 
 ## Reproduce the baseline
 
@@ -48,7 +50,7 @@ npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. To preview production files, run `npm run build` followed by `npm run preview`. The build typechecks the site and checks each rendered table, reproduction command and local link.
+Open the local URL printed by Vite. To preview production files, run `npm run build` followed by `npm run preview`. The build typechecks the site, compares the desktop and mobile readings with the individual pages, and checks local links, section anchors and the presence of reproduction commands.
 
 Review the export and commit `site/benchmarks.json`. Push to `main` to publish it. The ignored `results/` directory stays local.
 

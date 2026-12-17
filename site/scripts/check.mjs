@@ -7,31 +7,52 @@ const files = readdirSync(output, { recursive: true });
 const pages = files.filter(path => path.endsWith("index.html"));
 assert(pages.includes("index.html"), "Missing benchmark homepage");
 
-// Keep the existing data URL stable. All navigation uses regular links, so
-// the Vite client bundles are unnecessary.
+// All results are in the HTML. No hydration or client data fetch is needed.
 copyFileSync("benchmarks.json", join(output, "benchmarks.json"));
 copyFileSync("node_modules/@fontsource-variable/inter/LICENSE", join(output, "inter-license.txt"));
 for (const path of files) {
   if (path.startsWith("assets/") && path.endsWith(".js")) rmSync(join(output, path));
 }
 
+const report = readFileSync(join(output, "index.html"), "utf8");
+const ids = [...report.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
+assert.equal(ids.length, new Set(ids).size, "Duplicate report anchor");
+assert(report.includes('aria-label="Report sections"'), "Missing section links");
+const values = html => [...html.matchAll(/<td class="([^"]+)">.*?<span class="reading">([^<]+)/g)]
+  .map(([, agent, value]) => agent + " " + value);
+const links = html => new Set([...html.matchAll(/<a href="(\/[^"#]+\/)"/g)].map(m => m[1]));
+const comparisons = new Set();
+
+for (const [, article] of report.matchAll(/<article [^>]*>([\s\S]*?)<\/article>/g)) {
+  const [wide, narrow] = [...article.matchAll(/<table [^>]*>([\s\S]*?)<\/table>/g)].map(m => m[1]);
+  assert(wide && narrow, "Missing responsive table");
+  const routes = links(wide);
+  assert(routes.size > 0, "Missing comparison links");
+  assert.deepEqual(routes, links(narrow), "Mobile metrics differ from desktop");
+  const readings = [];
+  for (const url of routes) {
+    assert(!comparisons.has(url), "Duplicate comparison " + url);
+    comparisons.add(url);
+    const detail = readFileSync(join(output, url, "index.html"), "utf8");
+    readings.push(...values(detail));
+  }
+  assert.deepEqual(values(wide).sort(), readings.sort(), "Desktop measurements differ from individual pages");
+  assert.deepEqual(values(narrow).sort(), readings, "Mobile measurements differ from individual pages");
+}
+assert.equal(comparisons.size, pages.length - 1, "Every comparison must appear on the report");
 for (const path of pages) {
   const html = readFileSync(join(output, path), "utf8");
-  assert.match(html, /<tbody><tr>/, "No results in " + path);
-  assert.match(html, /<code>harness-bench run /, "Missing reproduction command in " + path);
-  assert.match(html, /<nav aria-label="Metric">/, "Missing metric menu in " + path);
-  assert.match(html, /aria-label="Benchmark suite"/, "Missing suite navigation in " + path);
-  assert.doesNotMatch(html, /<a [^>]*href="\/benchmarks\.json"/, "Unexpected download link in " + path);
-  const url = "/" + path.replace(/index\.html$/, "").replaceAll("\\", "/");
-  for (const [, label, options] of html.matchAll(/<nav[^>]*aria-label="([^"]+)">([\s\S]*?)<\/nav>/g)) {
-    if (label === "Project") continue;
-    const current = [...options.matchAll(/href="([^"]+)" aria-current="page"/g)];
-    assert.deepEqual(current.map(match => match[1]), [url], "Incorrect " + label + " selection in " + path);
-  }
-  assert.doesNotMatch(html, /<script>|NaN|undefined|Infinity/, "Unexpected output in " + path);
-  for (const [, href] of html.matchAll(/(?:href|src)="(\/[^"]*)"/g)) {
-    const file = href.endsWith("/") ? href + "index.html" : href;
-    assert(existsSync(join(output, file)), "Broken link on " + path + " to " + href);
+  assert(html.includes("<tbody><tr>"), "No results in " + path);
+  assert(html.includes("<code>harness-bench run "), "Missing reproduction command in " + path);
+  assert(!/<script>|NaN|undefined|Infinity|<a [^>]*href="\/benchmarks\.json"/.test(html), "Unexpected output in " + path);
+  assert(!html.includes("<strong>Bold</strong>") && !html.includes("class=\"picker\""), "Unexpected legend or menu in " + path);
+  for (const [, href] of html.matchAll(/(?:href|src)="([/#][^"]*)"/g)) {
+    const [url, id] = href.split("#");
+    if (id) assert(ids.includes(id), "Broken report anchor on " + path + " to " + href);
+    if (url) {
+      const file = url.endsWith("/") ? url + "index.html" : url;
+      assert(existsSync(join(output, file)), "Broken link on " + path + " to " + href);
+    }
   }
 }
-console.log("Checked", pages.length, "benchmark pages.");
+console.log("Checked the report and", comparisons.size, "individual comparisons.");

@@ -9,7 +9,7 @@ const config = defineConfig({
         enabled: true,
         crawlLinks: true,
         failOnError: true,
-        filter: ({ path }) => !path.endsWith(".json"),
+        filter: ({ path }) => !path.includes("#") && !path.endsWith(".json"),
       },
     }),
     react(),

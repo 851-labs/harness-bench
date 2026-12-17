@@ -1,20 +1,18 @@
-import { command, harnesses, metrics, plural, strategies, suites } from "./benchmarks";
-import type { Entry } from "./benchmarks";
-import { Chevron, Navigation } from "./navigation";
-import type { Selection } from "./navigation";
-
-const repo = "https://github.com/851-labs/harness-bench";
-const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
+import { anchor, command, format, harnesses, measure, strategies, strategyKeys, suites } from "./benchmarks";
+import type { Entry, Group, Measurement, Metric } from "./benchmarks";
+import { Header, machine, repo, settings } from "./navigation";
 
 function Reproduce({ entries }: { entries: Entry[] }) {
   return (
     <details className="reproduce">
       <summary>
-        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+        <svg className="icon" width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
           <path d="m3 4 5 5-5 5m6 0h6" />
         </svg>
         Run this benchmark
-        <Chevron />
+        <svg className="icon chevron" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="m4 6 4 4 4-4" />
+        </svg>
       </summary>
       <p>
         Install <a href={repo + "#quick-start"}>harness-bench</a> and the CLI you want to measure.
@@ -22,7 +20,7 @@ function Reproduce({ entries }: { entries: Entry[] }) {
       </p>
       {entries.map(({ run, plan }) => (
         <section key={plan.harness}>
-          <h3>{harnesses[plan.harness]} {run.summary.harness_version}</h3>
+          <h4>{harnesses[plan.harness]} {run.summary.harness_version}</h4>
           <p>{run.transport} · {run.replay}. Memory includes {run.memory_scope}.</p>
           <pre><code>{command(plan)}</code></pre>
         </section>
@@ -31,113 +29,98 @@ function Reproduce({ entries }: { entries: Entry[] }) {
   );
 }
 
-function format(value: number) {
-  return value > 0 && value < 0.1 ? "<0.1" : value.toFixed(1);
+function Unit({ data }: { data: Measurement }) {
+  return (
+    <span className="unit">{data.unit}
+      <span className="sr"> · {data.higher ? "Higher" : "Lower"} is better</span>
+    </span>
+  );
 }
 
-function Results({ group, metric }: Selection) {
-  const [title, unit, read] = metrics[metric];
-  const highest = metric === "rate";
-  const direction = highest ? "Highest" : "Lowest";
-  const rows = Object.entries(strategies).filter(([key]) =>
-    group.entries.some(e => e.plan.strategies.includes(key)),
-  );
-  const columns = group.entries.map(({ plan, rows }) => {
-    const values = new Map<string, number>();
-    for (const row of rows) {
-      const value = read(row);
-      if (value != null) values.set(row.strategy, value);
-    }
-    // Highlight ties at the precision the reader sees. There is no comparison
-    // when a column contains a single reading or all displayed values match.
-    const readings = [...values.values()];
-    const distinct = new Set(readings.map(format));
-    const best = distinct.size > 1 ? format((highest ? Math.max : Math.min)(...readings)) : null;
-    return { harness: plan.harness, values, best };
-  });
-  const hasHighlight = columns.some(column => column.best != null);
-  const hasMissing = columns.some(column => column.values.size < rows.length);
-  const first = group.entries[0].run;
-  const dates = [...new Set(group.entries.map(e => date.format(e.run.started_unix_ms)))];
-  const os = first.os === "macos" ? "macOS" : first.os;
-  const arch = first.arch === "aarch64" ? "arm64" : first.arch;
-
+function Agent({ entry }: { entry: Entry }) {
   return (
-    <>
+    <span className={"agent " + entry.plan.harness}>
+      {harnesses[entry.plan.harness]}
+      <span className="version">v{entry.run.summary.harness_version}</span>
+    </span>
+  );
+}
+
+type ReadingProps = { data: Measurement; index: number; strategy: string; showUnit?: boolean };
+
+function Reading({ data, index, strategy, showUnit }: ReadingProps) {
+  const { harness, values, best } = data.series[index];
+  const value = values.get(strategy);
+  if (value == null) return <td className="missing" aria-label="Not measured">—</td>;
+  const text = format(value);
+  const winner = text === best;
+  const width = data.max > 0 ? 100 * value / data.max : 0;
+  return (
+    <td className={harness + (winner ? " best" : "")}>
+      <svg className="bar" aria-hidden="true" width="100%" height="100%">
+        <rect width={width + "%"} height="100%" />
+      </svg>
+      {winner && <span className="sr">{data.higher ? "Highest" : "Lowest"} for {harnesses[harness]}. </span>}
+      <span className="reading">{text}{showUnit && <span className="unit"> {data.unit}</span>}</span>
+    </td>
+  );
+}
+
+function Caveat({ group }: { group: Group }) {
+  if (group.plan.suite !== "idle" || !group.entries.some(e => e.plan.harness === "claude")) return null;
+  return (
+    <p className="caveat">
+      For keep alive and stop after idle, Claude Code uses a process per session. Codex and OpenCode share one.
+    </p>
+  );
+}
+
+// A single metric can still be shared as a standalone comparison.
+function Comparison({ group, metric }: { group: Group; metric: Metric }) {
+  const { entries, plan } = group;
+  const data = measure(group, metric);
+  const rows = strategyKeys(group);
+  const hasMissing = data.series.some(s => s.values.size < rows.length);
+  const suite = suites[plan.suite];
+  return (
+    <main className="detail">
+      <title>{[data.title, suite, group.label, "harness-bench"].join(" · ")}</title>
+      <Header suite={plan.suite} />
+      <a className="back" href={"/#" + anchor(group)}>← All results</a>
+      <div className="group-heading">
+        <p className="context">{suite}{["concurrency", "workloads"].includes(plan.suite) && " / " + group.label}</p>
+        <span className="meta">{settings(group)}</span>
+      </div>
+      <h1>{data.title} <span className="unit">({data.unit})</span></h1>
+      <p id="definition">{data.definition}</p>
       <div className="grid">
-        <table aria-label={title + " in " + unit} aria-describedby="definition">
+        <table aria-label={data.title + " in " + data.unit} aria-describedby="definition">
           <thead>
             <tr>
               <th scope="col">Strategy</th>
-              {group.entries.map(({ plan, run }) => (
-                <th scope="col" key={plan.harness}>
-                  {harnesses[plan.harness]}
-                  <span className="version">v{run.summary.harness_version}</span>
-                </th>
-              ))}
+              {entries.map(entry => <th scope="col" key={entry.plan.harness}><Agent entry={entry} /></th>)}
             </tr>
           </thead>
           <tbody>
-            {rows.map(([key, label]) => (
+            {rows.map(key => (
               <tr key={key}>
-                <th scope="row">{label}</th>
-                {columns.map(({ harness, values, best }) => {
-                  const value = values.get(key);
-                  if (value == null) return (
-                    <td key={harness} className="missing" aria-label="Not measured">—</td>
-                  );
-                  const text = format(value);
-                  return (
-                    <td key={harness} className={text === best ? "best" : undefined}>
-                      {text === best && <span className="sr">{direction} in this column. </span>}
-                      {text}<span className="unit"> {unit}</span>
-                    </td>
-                  );
-                })}
+                <th scope="row">{strategies[key]}</th>
+                {entries.map((entry, i) => (
+                  <Reading key={entry.plan.harness} data={data} index={i} strategy={key} showUnit />
+                ))}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       <div className="notes">
-        {hasHighlight && <span className="key">{direction} per column</span>}
-        {hasMissing && <span>— &nbsp;Not measured</span>}
-        <span className="machine">{os} {arch} · {dates.join(" – ")}</span>
+        {hasMissing && <span>— Not measured</span>}
+        <span className="machine">{machine(entries)}</span>
       </div>
-    </>
-  );
-}
-
-function Comparison({ group, metric }: Selection) {
-  const { entries, plan } = group;
-  const [title, , , description] = metrics[metric];
-  const config = [plural(plan.sessions, "session") + " × " + plural(plan.turns, "turn"), plural(plan.repeats, "repeat")];
-  if (plan.suite === "idle") config.push(plan.idle_ms + " ms idle");
-  if (plan.suite === "concurrency") config.push(plan.concurrency + " concurrent");
-  if (plan.history !== "short") config.push(plan.history === "long" ? "128 KiB history" : "16 KiB history");
-  const doc = plan.suite === "lifecycle" ? "methodology" : plan.suite;
-
-  return (
-    <main>
-      <title>{[title, suites[plan.suite], group.label, "harness-bench"].join(" · ")}</title>
-      <header>
-        <h1><a href="/">harness-bench</a></h1>
-        <p>Coding agent benchmarks with deterministic local replay.</p>
-      </header>
-      <Navigation group={group} metric={metric} settings={config.join(" · ")} />
-      <h2 className="sr">{title}</h2>
-      <p id="definition">{description}</p>
-      <Results group={group} metric={metric} />
-      {plan.suite === "idle" && entries.some(e => e.plan.harness === "claude") && (
-        <p className="caveat">For keep alive and stop after idle, Claude Code uses a process per session. Codex and OpenCode share one.</p>
-      )}
+      <Caveat group={group} />
       <Reproduce entries={entries} />
-      <nav className="project" aria-label="Project">
-        <a href={repo + "/blob/main/docs/" + doc + ".md"}>Methodology</a>
-        <a href={repo}>GitHub</a>
-      </nav>
     </main>
   );
 }
 
-export { Comparison };
+export { Agent, Caveat, Comparison, Reading, Reproduce, Unit };

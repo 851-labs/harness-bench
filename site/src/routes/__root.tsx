@@ -2,8 +2,7 @@ import { createRootRoute, Outlet } from "@tanstack/react-router";
 import style from "../style.css?url";
 import inter from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 
-// Each comparison is a complete document. Navigation and disclosure controls
-// work without hydrating React or fetching the full snapshot in the browser.
+// The report and the individual comparisons work without hydration or a data request.
 function Document() {
   return (
     <html lang="en">

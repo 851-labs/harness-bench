@@ -178,10 +178,48 @@ function groupRuns(runs: Run[]) {
 if (snapshot.format !== 1 || !snapshot.runs.length) throw new Error("Expected a nonempty v1 benchmark export");
 const groups = groupRuns(snapshot.runs);
 
-function href(group: Group, metric = group.metrics[0]) {
-  if (group === groups[0] && metric === group.metrics[0]) return "/";
+function href(group: Group, metric: Metric) {
   return "/" + group.slug + "/" + metric + "/";
 }
 
-export { command, groups, harnesses, href, metrics, plural, strategies, suites };
-export type { Entry, Group, Metric };
+function anchor(group: Group) {
+  // A second setup needs separate destinations for the suite and its first plan.
+  if (group.slug === group.plan.suite && groups.some(g => g.slug === group.slug + "/2")) {
+    return group.slug + "-1";
+  }
+  return group.slug.replaceAll("/", "-");
+}
+
+function format(value: number) {
+  return value > 0 && value < 0.1 ? "<0.1" : value.toFixed(1);
+}
+
+function strategyKeys(group: Group) {
+  return Object.keys(strategies).filter(key => group.entries.some(e => e.plan.strategies.includes(key)));
+}
+
+// Both table orientations and the permanent metric links use the same readings.
+// Scale the bars across a matched plan, but compare policies within each CLI.
+function measure(group: Group, metric: Metric) {
+  const [title, unit, read, definition] = metrics[metric];
+  const higher = metric === "rate";
+  const series = group.entries.map(({ plan, rows }) => {
+    const values = new Map<string, number>();
+    for (const row of rows) {
+      const value = read(row);
+      if (value != null) values.set(row.strategy, value);
+    }
+    const readings = [...values.values()];
+    // Include visible ties, and avoid marking a winner for a single distinct result.
+    const best = new Set(readings.map(format)).size > 1
+      ? format((higher ? Math.max : Math.min)(...readings)) : null;
+    return { harness: plan.harness, values, best };
+  });
+  const max = Math.max(0, ...series.flatMap(s => [...s.values.values()]));
+  return { metric, title, unit, definition, higher, series, max };
+}
+
+type Measurement = ReturnType<typeof measure>;
+
+export { anchor, command, format, groups, harnesses, href, measure, metrics, plural, strategies, strategyKeys, suites };
+export type { Entry, Group, Measurement, Metric };

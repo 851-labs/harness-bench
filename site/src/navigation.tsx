@@ -1,83 +1,60 @@
-import { groups, href, metrics, suites } from "./benchmarks";
-import type { Group, Metric } from "./benchmarks";
+import { groups, plural, strategies, strategyKeys, suites } from "./benchmarks";
+import type { Entry, Group } from "./benchmarks";
 
-type Selection = { group: Group; metric: Metric };
-type Choice = { to: string; label: string; unit?: string };
+const repo = "https://github.com/851-labs/harness-bench";
+const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 
-function Chevron() {
+function machine(entries: Entry[]) {
+  const { os, arch } = entries[0].run;
+  const dates = [...new Set(entries.map(e => date.format(e.run.started_unix_ms)))];
+  return (os === "macos" ? "macOS" : os) + " " + (arch === "aarch64" ? "arm64" : arch)
+    + " · " + dates.join(" – ");
+}
+
+function settings(group: Group) {
+  const { plan } = group;
+  const keys = strategyKeys(group);
+  const config = [plural(plan.sessions, "session") + " × " + plural(plan.turns, "turn"), plural(plan.repeats, "repeat")];
+  if (keys.length === 1) config.unshift(strategies[keys[0]]);
+  if (plan.suite === "idle") config.push(plan.idle_ms + " ms idle");
+  if (plan.suite === "concurrency") config.push(plan.concurrency + " concurrent");
+  if (plan.history !== "short") config.push(plan.history === "long" ? "128 KiB history" : "16 KiB history");
+  return config.join(" · ");
+}
+
+function Arrow() {
   return (
-    <svg className="chevron" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="m4 6 4 4 4-4" />
+    <svg className="icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3.5 12.5 12 4M4.5 4H12v7.5" />
     </svg>
   );
 }
 
-// These are regular links so each comparison works without JavaScript and
-// can be opened in another tab, bookmarked or shared independently.
-function Picker({ label, choices, current }: { label: string; choices: Choice[]; current: Choice }) {
+function Header({ suite = "lifecycle" }: { suite?: string }) {
+  const doc = suite === "lifecycle" ? "methodology" : suite;
   return (
-    <details className="picker" name="comparison">
-      <summary>
-        <span className="field">{label}</span>
-        <span>{current.label}{current.unit && <span className="mobile-unit"> ({current.unit})</span>}</span>
-        <Chevron />
-      </summary>
-      <nav aria-label={label}>
-        {choices.map(choice => (
-          <a key={choice.to} href={choice.to} aria-current={choice === current ? "page" : undefined}>
-            {choice.label}
-            {choice.unit && <span>{choice.unit}</span>}
-            {choice === current && (
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="m3 8 3.25 3.25L13 4.5" />
-              </svg>
-            )}
-          </a>
-        ))}
+    <header>
+      <a className="wordmark" href="/"><img src="/mark.svg" width="25" height="25" alt="" />harness-bench</a>
+      <nav className="project" aria-label="Project">
+        <a href={repo + "/blob/main/docs/" + doc + ".md"}>Methodology <Arrow /></a>
+        <a href={repo}>GitHub <Arrow /></a>
       </nav>
-    </details>
+    </header>
   );
 }
 
-function Navigation({ group, metric, settings }: Selection & { settings: string }) {
-  const suite = group.plan.suite;
-  const cases = groups.filter(g => g.plan.suite === suite);
-  // Stay on a chosen measurement when possible. When browsing defaults,
-  // show the new scenario's primary metric (e.g. cancellation latency).
-  function target(g: Group) {
-    if (g === group) return href(g, metric);
-    return href(g, metric !== group.metrics[0] && g.metrics.includes(metric) ? metric : undefined);
-  }
-
-  const scenarios = cases.map(g => ({ to: target(g), label: g.label }));
-  const measurements = group.metrics.map(key => ({
-    to: href(group, key), label: metrics[key][0], unit: metrics[key][1],
-  }));
-  const hasScenario = suite === "concurrency" || suite === "workloads";
-
+function Sections({ overview }: { overview: boolean }) {
+  const links = Object.entries(suites).filter(([key]) => groups.some(g => g.plan.suite === key));
+  const hasRate = groups.some(g => g.metrics.includes("rate"));
   return (
-    <>
-      <nav className="suites" aria-label="Benchmark suite">
-        {Object.entries(suites).map(([key, label]) => {
-          const active = key === suite;
-          const destination = active ? group : groups.find(g => g.plan.suite === key);
-          return destination && (
-            <a key={key} href={target(destination)} aria-current={active ? "page" : undefined}>
-              {label}
-            </a>
-          );
-        })}
+    <div className="directory">
+      <nav className="sections" aria-label="Report sections">
+        {overview && <a href="#overview">Overview</a>}
+        {links.map(([id, label]) => <a key={id} href={"#" + id}>{label}</a>)}
       </nav>
-      <div className="controls">
-        {cases.length > 1 ? (
-          <Picker label={hasScenario ? "Scenario" : "Setup"} choices={scenarios} current={scenarios[cases.indexOf(group)]} />
-        ) : hasScenario && <strong>{group.label}</strong>}
-        <Picker label="Metric" choices={measurements} current={measurements[group.metrics.indexOf(metric)]} />
-        <span className="settings">{settings}</span>
-      </div>
-    </>
+      <p className="guide">Lower is better{hasRate && " except for throughput"}.</p>
+    </div>
   );
 }
 
-export { Chevron, Navigation };
-export type { Selection };
+export { Arrow, Header, Sections, machine, repo, settings };
