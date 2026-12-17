@@ -42,7 +42,7 @@
     }
   },
   "peerDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.348"
+    "@anthropic-ai/claude-agent-sdk": "catalog:peers"
   },
   "peerDependenciesMeta": {
     "@anthropic-ai/claude-agent-sdk": {
@@ -50,10 +50,17 @@
     }
   },
   "scripts": {
-    "prepack": "tsc -b"
+    "build": "bun build ./src/*.ts ./src/*/*.ts --root=src --outdir=dist --no-bundle --target=node && tsc -p tsconfig.json --emitDeclarationOnly --composite false",
+    "prepack": "bun run build && test ! -e README.md && cp ../../README.md README.md",
+    "postpack": "rm -f README.md"
   },
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
   }
 }

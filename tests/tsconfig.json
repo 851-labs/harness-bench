@@ -2,9 +2,12 @@
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "composite": false,
-    "noEmit": true
+    "noEmit": true,
+    "paths": {
+      "@lil-tech/harness-kit": ["../packages/harness-kit/src/index.ts"],
+      "@lil-tech/harness-kit/*": ["../packages/harness-kit/src/*/index.ts"],
+      "#harness-internals": ["../packages/harness-kit/src/core/adapter.ts"]
+    }
   },
-  "include": [
-    "adapters/*.ts"
-  ]
+  "include": ["adapters/*.ts"]
 }

@@ -3,27 +3,60 @@
   "private": true,
   "version": "0.7.0",
   "type": "module",
-  "workspaces": [
-    "packages/harness-kit"
-  ],
+  "packageManager": "bun@1.4.5",
+  "workspaces": {
+    "packages": [
+      "packages/harness-kit",
+      "site"
+    ],
+    "catalog": {
+      "@anthropic-ai/claude-agent-sdk": "0.3.348",
+      "@fontsource-variable/inter": "5.3.2",
+      "@tanstack/react-router": "1.171.0",
+      "@tanstack/react-start": "1.170.1",
+      "@types/bun": "1.4.5",
+      "@types/node": "22.20.8",
+      "@types/react": "19.3.4",
+      "@types/react-dom": "19.3.0",
+      "@vitejs/plugin-react": "6.3.1",
+      "react": "19.3.1",
+      "react-dom": "19.3.1",
+      "typescript": "7.0.2",
+      "vite": "8.4.4",
+      "wrangler": "4.175.0"
+    },
+    "catalogs": {
+      "peers": {
+        "@anthropic-ai/claude-agent-sdk": "^0.3.348"
+      }
+    }
+  },
   "engines": {
     "node": ">=22.14.0"
   },
   "scripts": {
-    "build": "tsc -b",
-    "typecheck": "npm run build && tsc -p tests/tsconfig.json",
-    "test": "npm run typecheck && node --test tests/adapters/*.test.mjs",
-    "test:package": "node scripts/test-package.mjs",
-    "test:live": "npm run build && cargo test --locked --test adapters -- --include-ignored --test-threads=1",
-    "bench:adapters": "npm run build && cargo build --locked --release && node scripts/compare.mjs",
-    "bench:manager": "npm run build && cargo build --locked --release && node scripts/compare-manager.mjs",
-    "format:check": "prettier --check 'packages/*/src/**/*.ts' 'bench/src/**/*.ts' 'tests/adapters/*.{mjs,ts}' 'scripts/*.mjs'"
+    "build": "bun run --cwd packages/harness-kit build && bun build ./bench/src/*.ts --root=bench/src --outdir=bench/dist --no-bundle --target=node --check",
+    "typecheck": "bun check -b && bun check -p tests && bun check -p site",
+    "test": "bun run typecheck && bun test",
+    "test:node": "bun run build && node --test tests/adapters/*.test.mjs",
+    "test:package": "bun --check scripts/test-package.mjs",
+    "test:live": "bun run build && cargo test --locked --test adapters -- --include-ignored --test-threads=1",
+    "bench:adapters": "bun run build && cargo build --locked --release && bun scripts/compare.mjs",
+    "bench:manager": "bun run build && cargo build --locked --release && bun scripts/compare-manager.mjs",
+    "pack": "cd packages/harness-kit && bun pm pack",
+    "site:dev": "bun run --cwd site dev",
+    "site:build": "bun run --cwd site build",
+    "site:preview": "bun run --cwd site preview",
+    "site:deploy": "bun run --cwd site deploy",
+    "format": "bun fmt",
+    "format:check": "bun fmt --check"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.348",
-    "@types/node": "22.20.8",
-    "prettier": "3.10.3",
-    "typescript": "7.0.2"
+    "@anthropic-ai/claude-agent-sdk": "catalog:",
+    "@lil-tech/harness-kit": "workspace:*",
+    "@types/bun": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
   },
   "imports": {
     "#harness-internals": "./packages/harness-kit/dist/core/adapter.js"

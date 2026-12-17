@@ -141,7 +141,7 @@ fn assert_stopped(pid: u64) {
 }
 
 #[test]
-#[ignore = "requires npm ci && npm run build, Codex and Claude Code"]
+#[ignore = "requires bun install --frozen-lockfile && bun run build, Codex and Claude Code"]
 fn real_adapters_replay_all_supported_suites() {
     for (agent, driver) in [
         ("codex", "typescript"),
@@ -277,7 +277,7 @@ fn real_adapters_replay_all_supported_suites() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "requires npm ci && npm run build"]
+#[ignore = "requires bun install --frozen-lockfile && bun run build"]
 fn rejects_valid_frames_with_wrong_text() {
     let tmp = Scratch::new().unwrap();
     let dir = tmp.path().join("negative");
@@ -306,7 +306,7 @@ fn rejects_valid_frames_with_wrong_text() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "requires npm ci && npm run build"]
+#[ignore = "requires bun install --frozen-lockfile && bun run build"]
 fn timeout_cleans_up_node_and_its_child() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = Scratch::new().unwrap();

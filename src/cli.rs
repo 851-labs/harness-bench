@@ -35,8 +35,9 @@ const RUN_HELP: &str = r#"Run a harness against deterministic local responses.
   --harness NAME      codex (default), claude or opencode
   --driver NAME       rust (default), typescript, typescript-cli (Claude only),
                       typescript-primitives or typescript-manager
-                      For TS run npm ci && npm run build first. Codex uses
-                      app-server. Claude uses the SDK or the direct CLI control.
+                      Build TS drivers with bun install --frozen-lockfile
+                      followed by bun run build. Codex uses app-server.
+                      Claude uses the SDK or the direct CLI control.
   --sessions LIST     Conversations per case (default 4)
   --workspaces N      Working directories in rotation (default min(2, sessions))
   --turns N           Prompts per conversation (default 3)

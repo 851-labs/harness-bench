@@ -146,7 +146,7 @@ impl Host {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/dist/host.js");
         ensure!(
             script.is_file(),
-            "build the TypeScript driver first with npm ci && npm run build"
+            "build the TypeScript driver first with bun install --frozen-lockfile && bun run build"
         );
         let src = agent.as_std();
         let mut cmd = Command::new("node");
@@ -160,7 +160,7 @@ impl Host {
             .args(src.get_args());
         let start = Instant::now();
         let mut process = Process::launch(&mut cmd)
-            .context("starting Node.js. Install Node.js 22.14+ and run npm ci && npm run build")?;
+            .context("starting Node.js. Install Node.js 22.14+ and run bun install --frozen-lockfile && bun run build")?;
         let pid = process.pid().context("missing Node PID")?;
         let boot = process.next().await?.body;
         let startup_ms = ms(start.elapsed());

@@ -1,48 +1,38 @@
+// @ts-check
+import { $ } from "bun"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
-// Workspace dev dependencies can mask accidental imports in published declarations.
+// Check a real tarball outside the workspace so local dependencies can't mask missing files.
 const dir = mkdtempSync(join(tmpdir(), "lil-harness-consumer-"))
-const npm = (cwd, ...args) =>
-  execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd, encoding: "utf8" })
-
 try {
-  const [archive] = JSON.parse(
-    npm(
-      process.cwd(),
-      "pack",
-      "--workspace",
-      "@lil-tech/harness-kit",
-      "--json",
-      "--pack-destination",
-      dir,
-    ),
-  )
-  writeFileSync(join(dir, "package.json"), '{"private":true,"type":"module"}')
-  npm(
-    dir,
-    "install",
-    "--offline",
-    "--ignore-scripts",
-    "--no-audit",
-    "--no-fund",
-    join(dir, archive.filename),
-  )
-  const { packages } = JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8"))
-  assert.deepEqual(Object.keys(packages).sort(), ["", "node_modules/@lil-tech/harness-kit"])
-  const manifest = join(dir, "node_modules/@lil-tech/harness-kit/package.json")
-  const { exports } = JSON.parse(readFileSync(manifest, "utf8"))
-  assert.deepEqual(Object.keys(exports).sort(), [".", "./claude-code", "./codex"])
-  const files = new Set(archive.files.map((file) => `./${file.path}`))
-  for (const entry of Object.values(exports)) {
-    assert(files.has(entry.types), `Missing ${entry.types}`)
-    assert(files.has(entry.import), `Missing ${entry.import}`)
-  }
+  const archive = join(dir, "kit.tgz")
+  await $`bun pm pack --filename ${archive} --quiet`.cwd("packages/harness-kit").quiet()
+  assert(!(await Bun.file("packages/harness-kit/README.md").exists()), "README left after packing")
+  await Bun.write(join(dir, "package.json"), '{"private":true,"type":"module"}')
+  await $`bun add --offline --ignore-scripts ./kit.tgz`.cwd(dir).quiet()
 
-  writeFileSync(
+  const lock = Bun.JSONC.parse(await Bun.file(join(dir, "bun.lock")).text())
+  assert(lock && typeof lock === "object" && "packages" in lock && lock.packages)
+  assert.deepEqual(Object.keys(lock.packages), ["@lil-tech/harness-kit"])
+  const kit = join(dir, "node_modules/@lil-tech/harness-kit")
+  const manifest = await Bun.file(join(kit, "package.json")).text()
+  assert.doesNotMatch(manifest, /"(catalog|workspace):/, "Packed dependencies must work with npm")
+  const { name, version, exports, peerDependencies, peerDependenciesMeta } = JSON.parse(manifest)
+  assert.deepEqual(Object.keys(exports).sort(), [".", "./claude-code", "./codex"])
+  for (const entry of Object.values(exports)) {
+    for (const path of [entry.types, entry.import]) {
+      assert(await Bun.file(join(kit, path)).exists(), "Missing " + path)
+    }
+  }
+  const { workspaces } = await Bun.file("package.json").json()
+  assert.deepEqual(peerDependencies, workspaces.catalogs.peers)
+  assert.equal(peerDependenciesMeta["@anthropic-ai/claude-agent-sdk"].optional, true)
+  assert.equal(await Bun.file(join(kit, "README.md")).text(), await Bun.file("README.md").text())
+
+  await Bun.write(
     join(dir, "check.ts"),
     `
       import { createSessionManager, HarnessError, type Harness } from "@lil-tech/harness-kit"
@@ -62,25 +52,12 @@ try {
       }
     `,
   )
-  const tsc = resolve("node_modules/typescript/bin/tsc")
-  const options = { cwd: dir, stdio: "inherit" }
-  execFileSync(
-    process.execPath,
-    [
-      tsc,
-      "--strict",
-      "--target",
-      "es2022",
-      "--module",
-      "nodenext",
-      "--skipLibCheck",
-      "false",
-      "check.ts",
-    ],
-    options,
+  await $`bun check --strict --target es2022 --lib es2022,dom --module nodenext --moduleResolution nodenext --skipLibCheck false check.ts`.cwd(
+    dir,
   )
-  execFileSync(process.execPath, ["check.js"], options)
-  console.log(`${archive.id} passed the isolated install check`)
+  await $`bun check.ts`.cwd(dir)
+  await $`node --experimental-strip-types check.ts`.cwd(dir)
+  console.log(`${name}@${version} passed the isolated install check`)
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

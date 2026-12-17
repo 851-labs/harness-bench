@@ -4,7 +4,7 @@ Use `createSessionManager` for an app that returns to the same conversation acro
 
 ## One manager per account
 
-Create the manager once at application startup. Each factory must create a fresh harness when called. Supply only the adapters you use. Codex needs no additional npm packages. Claude Code uses the optional Claude Agent SDK peer. See [installation](../README.md#run-a-conversation).
+Create the manager once at application startup. Each factory must create a fresh harness when called. Supply only the adapters you use. Codex needs no additional npm packages. Claude Code uses the optional Claude Agent SDK peer. See [installation](../README.md#install).
 
 ```ts
 import { createSessionManager, type SessionStore } from "@lil-tech/harness-kit"

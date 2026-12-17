@@ -3,25 +3,25 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite dev",
-    "build": "vite build && tsc --noEmit && node scripts/check.mjs",
+    "dev": "bun --bun vite dev",
+    "build": "bun --bun vite build && bun check && bun scripts/check.mjs",
     "preview": "wrangler dev",
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "5.3.2",
-    "@tanstack/react-router": "1.171.0",
-    "@tanstack/react-start": "1.170.1",
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "@fontsource-variable/inter": "catalog:",
+    "@tanstack/react-router": "catalog:",
+    "@tanstack/react-start": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
   },
   "devDependencies": {
-    "@types/node": "24.19.5",
-    "@types/react": "19.3.4",
-    "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.1",
-    "typescript": "7.0.2",
-    "vite": "8.4.4",
-    "wrangler": "4.175.0"
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "wrangler": "catalog:"
   }
 }

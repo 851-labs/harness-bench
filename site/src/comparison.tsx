@@ -7,7 +7,7 @@ function Commands({ entries }: { entries: Entry[] }) {
     <section className="commands">
       <h2>Run locally</h2>
       <p>
-        Install <a href={repo + "#quick-start"}>harness-bench</a> and the CLI you want to measure.
+        Install <a href={repo + "/blob/main/docs/benchmarks.md#quick-start"}>harness-bench</a> and the CLI you want to measure.
         Run one command at a time on an idle machine.
       </p>
       {entries.map(({ run, plan }) => (

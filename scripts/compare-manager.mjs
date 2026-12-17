@@ -3,12 +3,12 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import { overhead } from "./manager-overhead.mjs"
+import { fileURLToPath } from "node:url"
 
 const [, , root, count = "12"] = process.argv
 const rounds = Number(count)
 if (!root || process.argv.length > 4 || !Number.isSafeInteger(rounds) || rounds < 2 || rounds % 2) {
-  console.error("Usage: npm run bench:manager -- results/<new-directory> [even number of pairs]")
+  console.error("Usage: bun run bench:manager results/<new-directory> [even number of pairs]")
   process.exit(2)
 }
 const bin = resolve(process.env.CARGO_TARGET_DIR ?? "target", "release", "harness-bench")
@@ -219,11 +219,10 @@ for (const agent of ["codex", "claude"]) {
     })
   }
 }
-const in_process = []
-for (const chunks of [2, 64]) {
-  const result = await overhead(chunks, 2000, rounds)
-  in_process.push({ ...result, metrics: summarize(result.pairs) })
-}
+// Use the same runtime as the Node hosts timed by the Rust runner.
+const control = fileURLToPath(new URL("./manager-overhead.mjs", import.meta.url))
+const in_process = JSON.parse(execFileSync("node", [control, String(rounds)], { encoding: "utf8" }))
+for (const result of in_process) result.metrics = summarize(result.pairs)
 writeFileSync(
   join(root, "comparison.json"),
   JSON.stringify({ rounds, rows, in_process }, null, 2) + "\n",

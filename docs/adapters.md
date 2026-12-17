@@ -13,12 +13,12 @@ Use the same application code for a Codex thread or a Claude Code conversation. 
 Install `@lil-tech/harness-kit` once. Import shared types from the package root and each adapter from its own ESM subpath. Use Node.js 22.14+ and install the native `codex` or `claude` executable on PATH, or supply `executable` explicitly.
 
 ```sh
-npm install @lil-tech/harness-kit
+bun add @lil-tech/harness-kit
 # For Claude Code, add the optional SDK peer
-npm install @anthropic-ai/claude-agent-sdk@^0.3.348
+bun add @anthropic-ai/claude-agent-sdk@^0.3.348
 ```
 
-Apps can use the adapters without Rust, the benchmark bridge or an Effect runtime. The SDK brings its own peer and optional dependencies. TypeScript apps using Claude Code need `@types/node` for the SDK declarations. To develop the package in this repository, run `npm ci && npm run build` at the root.
+Apps can use the adapters without Rust, the benchmark bridge or an Effect runtime. The SDK brings its own peer and optional dependencies. TypeScript apps using Claude Code need `@types/node` for the SDK declarations. To develop the package in this repository, run `bun install --frozen-lockfile && bun run build` at the root.
 
 ## A conversation
 
@@ -103,4 +103,4 @@ The only affirmative answer is `"allow-once"`. The adapters grant no persistent 
 
 ## Testing
 
-`npm test` type-checks the public API and exercises the adapters with controlled local CLI peers, including the real Claude SDK. `npm run test:package` installs the tarball in an isolated app and checks that core and Codex work without the SDK or Node type definitions. `npm run test:live` uses the installed CLIs against private temporary homes and the Rust loopback server. It checks lifecycle policies, idle release, concurrent cancellations, streaming and MCP tools. See [benchmark methodology](methodology.md#typescript-drivers) for the direct CLI comparison.
+`bun run test` type-checks the public API and exercises the adapters with controlled local CLI peers, including the real Claude SDK. `bun run test:package` installs the tarball in an isolated app and checks that core and Codex work without the SDK or Node type definitions. `bun run test:live` uses the installed CLIs against private temporary homes and the Rust loopback server. It checks lifecycle policies, idle release, concurrent cancellations, streaming and MCP tools. See [benchmark methodology](methodology.md#typescript-drivers) for the direct CLI comparison.

@@ -35,14 +35,14 @@ One extra pair per agent exercised the default idle limit plus one chat in stric
 
 ## Reproduce
 
-Install Node.js 22.14+, Rust 1.88+ and the native Codex and Claude Code executables. Run on an idle machine and choose a new output directory.
+Install Bun 1.4.5, Node.js 22.14+, Rust 1.88+ and the native Codex and Claude Code executables. Run on an idle machine and choose a new output directory.
 
 ```sh
-npm ci
-npm run bench:manager -- results/manager
+bun install --frozen-lockfile
+bun run bench:manager results/manager
 ```
 
-The [script](../scripts/compare-manager.mjs) builds the release runner and writes the raw runs and `comparison.json` locally. The default is 12 measured pairs per case. Supply an even number of pairs as a second argument for a shorter check, for example `npm run bench:manager -- results/smoke 2`.
+The [script](../scripts/compare-manager.mjs) builds the release runner and writes the raw runs and `comparison.json` locally. The default is 12 measured pairs per case. Supply an even number of pairs as a second argument for a shorter check, for example `bun run bench:manager results/smoke 2`.
 
 For the longer Codex check, alternate the two drivers with `--harness codex --strategy shared --sessions 4 --workspaces 2 --turns 20 --repeats 1` and discard one warm-up pair. For the capacity checks, use `--turns 2 --repeats 1` with `--harness codex --strategy shared --sessions 33` or `--harness claude --strategy per-session --sessions 5`. Leave `--lru-size` unset.
 

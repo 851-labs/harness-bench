@@ -57,4 +57,6 @@ async function overhead(chunks, count, rounds) {
   }
 }
 
-export { overhead }
+const results = []
+for (const chunks of [2, 64]) results.push(await overhead(chunks, 2000, Number(process.argv[2])))
+console.log(JSON.stringify(results))

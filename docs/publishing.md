@@ -8,7 +8,7 @@ The opening charts use one worker per session. In each scenario summary, compare
 
 To reproduce one comparison, select a metric name in the [report](https://harness-kit.lil.tech/) and copy the command for your agent under **Run locally**. Match the CLI version in the table and run one command at a time on an idle machine.
 
-For the full baseline, install [Rust, Cargo and all three native CLIs](../README.md#quick-start). From the repository root, run the [collection script](../scripts/measure.sh) with a new results directory.
+For the full baseline, install [Rust, Cargo and all three native CLIs](benchmarks.md#quick-start). From the repository root, run the [collection script](../scripts/measure.sh) with a new results directory.
 
 ```sh
 sh scripts/measure.sh results/baseline
@@ -44,20 +44,19 @@ The public file includes timestamps, platform, versions, run parameters and grou
 
 ## Preview and publish
 
-To preview your full baseline, copy `results/baseline.json` to `site/benchmarks.json`. Use Node.js 24 and npm from the [site directory](../site/). The published baseline uses the native Rust driver. TypeScript driver runs remain separate and can be read with `harness-bench report`.
+To preview your full baseline, copy `results/baseline.json` to `site/benchmarks.json`. Use Bun 1.4.5 from the repository root. The [site](../site/) shares the repository's dependency catalog and lockfile. The published baseline uses the native Rust driver. TypeScript driver runs remain separate and can be read with `harness-bench report`.
 
 ```sh
-cd site
-npm ci
-npm run dev
+bun install --frozen-lockfile
+bun run site:dev
 ```
 
-Open the local URL printed by Vite. To preview production files, run `npm run build` followed by `npm run preview`. The build typechecks the site, compares the desktop and mobile readings with the individual pages, and checks local links, section anchors and one command per agent on each metric page.
+Open the local URL printed by Vite. To preview production files, run `bun run site:build` followed by `bun run site:preview`. The build typechecks the site, compares the desktop and mobile readings with the individual pages, and checks local links, section anchors and one command per agent on each metric page.
 
 Review the export and commit `site/benchmarks.json`. Push to `main` to publish it. The ignored `results/` directory stays local.
 
 ## Cloudflare deployment
 
-[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/) connects the `harness-bench` Worker to [`851-labs/lil-harness-kit`](https://github.com/851-labs/lil-harness-kit). Each push to `main` runs `npm run build` followed by `npm run deploy` from `site/`. The [Worker configuration](../site/wrangler.jsonc) serves `site/dist/client` at [harness-kit.lil.tech](https://harness-kit.lil.tech/). The `workers.dev` address and preview URLs are disabled. Deployments use the checked-in export and never launch an agent.
+[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/) connects the `harness-bench` Worker to [`851-labs/lil-harness-kit`](https://github.com/851-labs/lil-harness-kit). Each push to `main` runs the `build` and `deploy` scripts in the `site/` workspace. The [Worker configuration](../site/wrangler.jsonc) serves `site/dist/client` at [harness-kit.lil.tech](https://harness-kit.lil.tech/). The `workers.dev` address and preview URLs are disabled. Deployments use the checked-in export and never launch an agent.
 
-The connection lives in Cloudflare under **Settings → Builds**. To reproduce a deployment manually, run the same two npm commands from `site/` after `npm ci` with an authenticated Wrangler session.
+The connection lives in Cloudflare under **Settings → Builds**. To reproduce a deployment manually, run `bun install --frozen-lockfile`, `bun run site:build` and `bun run site:deploy` from the repository root with an authenticated Wrangler session.

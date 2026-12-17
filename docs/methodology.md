@@ -1,6 +1,6 @@
 # Benchmark methodology
 
-Each harness uses its native session protocol with a common fixture generator and clock. Run on an otherwise idle machine. Use the release build and keep the binary versions and workload fixed when comparing results.
+Each harness uses its native session protocol with a common fixture generator and clock. See the [benchmark guide](benchmarks.md#quick-start) for installation and examples. Run on an otherwise idle machine. Use the release build and keep the binary versions and workload fixed when comparing results.
 
 ## Harnesses
 
@@ -16,7 +16,7 @@ The runner excludes itself, the replay thread and MCP helpers. If it cannot iden
 
 ## TypeScript drivers
 
-The default `--driver rust` talks directly to each CLI. The optional [TypeScript adapters](adapters.md) use the same Rust plans, temporary homes, loopback server, expected transcripts, timers and result checks. Build the package and Node host with `npm ci && npm run build` in the checkout used to build the Rust binary.
+The default `--driver rust` talks directly to each CLI. The optional [TypeScript adapters](adapters.md) use the same Rust plans, temporary homes, loopback server, expected transcripts, timers and result checks. Build the package and Node host with `bun install --frozen-lockfile && bun run build` in the checkout used to build the Rust binary.
 
 | Driver | Codex | Claude Code |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ Rust launches one [Node host](../bench/src/host.ts) per trial. It stays up throu
 
 ### Matched lifecycle runs
 
-Run `npm run bench:adapters -- results/comparison` in a clean checkout after `npm ci`. Choose a new directory. The [script](../scripts/compare.mjs) uses the release binary and rotates both driver order and strategy order across six rounds. Each trial has four sessions in two workspaces, three turns per session and no replay delay. The script checks versions, retains each individual run and writes `comparison.json` once all 72 trials succeed.
+Run `bun run bench:adapters results/comparison` in a clean checkout after `bun install --frozen-lockfile`. Choose a new directory. The [script](../scripts/compare.mjs) uses the release binary and rotates both driver order and strategy order across six rounds. Each trial has four sessions in two workspaces, three turns per session and no replay delay. The script checks versions, retains each individual run and writes `comparison.json` once all 72 trials succeed.
 
 The table reports the median across six trial values. A trial contributes the median initial time from four turns, the median follow-up from eight turns, the mean service time per turn and each process group's maximum sampled footprint. Boot and ping measure the separate Node host. Small differences on a single host can reflect ordinary run-to-run variation.
 

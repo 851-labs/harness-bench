@@ -60,6 +60,7 @@ for (const path of pages) {
   if (path === "index.html") {
     assert(!html.includes("<code>harness-bench run "), "Keep commands on individual comparisons");
   } else {
+    assert(html.includes('/docs/benchmarks.md#quick-start">harness-bench</a>'), "Missing CLI setup link in " + path);
     const agents = [...html.matchAll(/class="agent ([^"]+)"/g)].map(m => m[1]);
     const commands = [...html.matchAll(/<code>harness-bench run --harness (\S+) /g)].map(m => m[1]);
     assert(agents.length > 0, "No agents in " + path);

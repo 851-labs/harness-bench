@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path"
 
 const root = process.argv[2]
 if (!root || process.argv.length !== 3) {
-  console.error("Usage: npm run bench:adapters -- results/<new-directory>")
+  console.error("Usage: bun run bench:adapters results/<new-directory>")
   process.exit(2)
 }
 const bin = resolve(process.env.CARGO_TARGET_DIR ?? "target", "release", "harness-bench")
