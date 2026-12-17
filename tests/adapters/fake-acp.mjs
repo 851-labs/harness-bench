@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { setTimeout as delay } from "node:timers/promises"
 import { randomUUID } from "node:crypto"
 import assert from "node:assert/strict"
 
@@ -82,7 +83,9 @@ function handle({ jsonrpc, id, method, params, result, error }) {
           sessionCapabilities:
             behavior === "ephemeral"
               ? {}
-              : { close: {}, ...(behavior !== "legacy" && { resume: {} }) },
+              : behavior === "invalid-capabilities"
+                ? { close: [], resume: "unsupported" }
+                : { close: {}, ...(behavior !== "legacy" && { resume: {} }) },
         },
       })
       return
@@ -173,6 +176,7 @@ function handle({ jsonrpc, id, method, params, result, error }) {
     }
     case "approve":
     case "ambiguous":
+    case "two-grants":
     case "permanent":
       return ask("session/request_permission", {
         toolCall: { toolCallId: "t", kind: "execute", title: "Run build" },
@@ -181,6 +185,12 @@ function handle({ jsonrpc, id, method, params, result, error }) {
           { kind: "reject_once", optionId: "no" },
           ...(input === "approve" ? [{ kind: "allow_once", optionId: "once" }] : []),
           ...(input === "ambiguous" ? [{ kind: "allow_once", optionId: "always" }] : []),
+          ...(input === "two-grants"
+            ? [
+                { kind: "allow_once", optionId: "first" },
+                { kind: "allow_once", optionId: "second" },
+              ]
+            : []),
         ],
       })
     case "question":
@@ -195,6 +205,16 @@ function handle({ jsonrpc, id, method, params, result, error }) {
       return ask("terminal/create", {})
     default:
       return finish(sessionId, input)
+  }
+}
+// Model a CLI whose first process must finish migrating a shared home.
+if (behavior === "migrate") {
+  const path = process.env.SCHEMA
+  if (existsSync(path)) assert.equal(readFileSync(path, "utf8"), "ready")
+  else {
+    writeFileSync(path, "creating", { flag: "wx" })
+    await delay(80)
+    writeFileSync(path, "ready")
   }
 }
 for await (const line of createInterface({ input: process.stdin })) handle(JSON.parse(line))

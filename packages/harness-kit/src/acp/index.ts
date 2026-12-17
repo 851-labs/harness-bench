@@ -43,6 +43,12 @@ interface AcpHarness extends Harness<"acp"> {
   readonly info: AcpInfo | null
 }
 
+// Optional capability records may be absent or null. An unrelated truthy
+// value is not an advertisement for a method.
+function advertised(value: unknown) {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
 function negotiate(init: Json): AcpInfo {
   if (init.protocolVersion !== 1)
     throw new HarnessError("protocol", "Unsupported ACP version: " + init.protocolVersion)
@@ -51,19 +57,19 @@ function negotiate(init: Json): AcpInfo {
   const sessions = object(capabilities.sessionCapabilities ?? {})
   const mcp = object(capabilities.mcpCapabilities ?? {})
   const authMethods = Array.isArray(init.authMethods)
-    ? init.authMethods.map((method: Json) => identifier(method.id))
+    ? init.authMethods.map((method: unknown) => identifier(object(method).id))
     : []
   return Object.freeze({
     protocolVersion: 1,
     ...(typeof agent.name === "string" && { name: agent.name }),
     ...(typeof agent.version === "string" && { version: agent.version }),
     authMethods: Object.freeze(authMethods),
-    resume: sessions.resume
+    resume: advertised(sessions.resume)
       ? "session/resume"
       : capabilities.loadSession === true
         ? "session/load"
         : null,
-    close: !!sessions.close,
+    close: advertised(sessions.close),
     mcp: Object.freeze({ http: mcp.http === true, sse: mcp.sse === true }),
   })
 }
@@ -84,19 +90,45 @@ function mcpServer(server: AcpMcpServer) {
 }
 
 /** Bind one ACP command. Each invocation of the factory owns a fresh, lazy process. */
-function acp(options: AcpOptions): () => AcpHarness {
+function acp(options: AcpOptions) {
   if (!options.command.trim()) throw new TypeError("ACP command is required")
-  const { command, cwd, authMethod, model, onSpawn } = options
+  const { command, cwd, authMethod, model, onSpawn: observe } = options
   const env = { ...(options.env ?? process.env) }
   const args = [...(options.args ?? [])]
   const mcpServers = options.mcpServers?.map(mcpServer) ?? []
-  return function createAcp() {
+  // A fresh CLI home may need a one-time migration (e.g. OpenCode's SQLite
+  // schema). Only the first handshake is exclusive. Never serialize prompts,
+  // share a process between harnesses, or retry a failed request.
+  let ready = false
+  let initializing: Promise<void> | undefined
+
+  return function createAcp({ onSpawn = observe }: Pick<AcpOptions, "onSpawn"> = {}): AcpHarness {
     let closed = false
     let server: Rpc | undefined
     let info: AcpInfo | null = null
     let connection: ReturnType<typeof launch> | undefined
 
     async function launch() {
+      while (initializing) await initializing
+      if (closed) throw new HarnessError("closed", "ACP harness closed")
+      if (ready) return start()
+      const first = start()
+      initializing = first
+        .then(
+          () => {
+            ready = true
+          },
+          () => {
+            /* The next worker may initialize its own connection. */
+          },
+        )
+        .finally(() => {
+          initializing = undefined
+        })
+      return first
+    }
+
+    async function start() {
       // Keep routing scoped to this process. A replacement server can reuse
       // native session IDs while dead handles are still being released.
       const sessions = new Map<string, AcpSession>()

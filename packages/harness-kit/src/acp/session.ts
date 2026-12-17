@@ -177,14 +177,19 @@ class AcpSession extends SessionBase<"acp"> {
     if (!turn || turn !== this.#sent || turn.signal.aborted || !Array.isArray(options))
       return cancelled
     const ids = new Set<string>()
+    let once: string | undefined
+    let reject: string | undefined
     for (const option of options) {
       const key = option?.optionId
       if (typeof key !== "string" || !key || ids.has(key)) return cancelled
       ids.add(key)
+      if (option.kind === "allow_once") {
+        if (once) return cancelled
+        once = key
+      }
+      if (option.kind === "reject_once") reject = key
     }
     const tool = object(params.toolCall)
-    const choice = (kind: string) => options.find((option: Json) => option.kind === kind)?.optionId
-    const once = choice("allow_once")
     const allow =
       once &&
       (await turn.allow({
@@ -198,7 +203,7 @@ class AcpSession extends SessionBase<"acp"> {
         description: String(tool.title ?? tool.name ?? "ACP tool request"),
         details: params,
       }))
-    const optionId = allow ? once : choice("reject_once")
+    const optionId = allow ? once : reject
     return turn.signal.aborted || !optionId
       ? cancelled
       : { outcome: { outcome: "selected", optionId } }

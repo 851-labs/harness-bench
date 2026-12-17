@@ -134,6 +134,69 @@ run("validates version, authentication and transports before opening", async (t)
   }
 })
 
+run("shares first-time setup across workers without sharing their processes", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "kit-migration-"))
+  const pids = new Set()
+  const create = make("migrate", {
+    env: { PATH: process.env.PATH, SCHEMA: join(home, "schema") },
+    onSpawn: (pid) => pids.add(pid),
+  })
+  const manager = createSessionManager({ adapters: { custom: create } })
+  t.after(async () => {
+    await manager.close()
+    await rm(home, { force: true, recursive: true })
+  })
+  const chats = ["a", "b", "c", "d"].map((id) =>
+    manager.session({ agent: "custom", id, cwd: home }),
+  )
+  const turns = chats.map((chat) => chat.prompt(chat.id))
+  assert.deepEqual(
+    await Promise.all(turns.map((turn) => turn.result)),
+    chats.map((chat) => ok(chat.id)),
+  )
+  assert.equal(pids.size, 4)
+})
+
+run("a failed first connection does not poison queued workers", async (t) => {
+  const create = make("standard")
+  const first = create({
+    onSpawn: () => {
+      throw new Error("failed to register PID")
+    },
+  })
+  const second = create()
+  t.after(() => Promise.all([first.close(), second.close()]))
+  const failed = assert.rejects(first.prewarm(), /failed to register PID/)
+  const next = second.start({ cwd: "." })
+  await failed
+  assert.deepEqual(await (await next).prompt("ok").result, ok("ok"))
+})
+
+run("ignores malformed optional capabilities and falls back to session/load", async (t) => {
+  const { harness, frames } = await setup(t, "invalid-capabilities")
+  const session = await harness.resume({ agent: "acp", id: "saved" }, { cwd: "." })
+  assert.equal(harness.info.resume, "session/load")
+  assert.equal(harness.info.close, false)
+  assert.deepEqual(await session.prompt("next").result, ok("next"))
+  await session.close()
+  assert.deepEqual(
+    (await frames()).map((f) => f.method),
+    ["initialize", "session/load", "session/prompt"],
+  )
+})
+
+run("does not replace an ephemeral chat after its worker has been released", async (t) => {
+  const manager = createSessionManager({ adapters: { ephemeral: make("ephemeral") } })
+  t.after(() => manager.close())
+  const chat = manager.session({ agent: "ephemeral", id: "review", cwd: "." })
+  assert.deepEqual(await chat.prompt("one").result, ok("one"))
+  assert.equal(chat.ref, null)
+  assert.equal(chat.persistenceError.code, "persistence")
+  assert.deepEqual(await chat.prompt("two").result, ok("two"))
+  await chat.release()
+  assert.equal((await chat.prompt("three").result).error.code, "resume_failed")
+})
+
 run("never silently starts a new conversation on resume failure", async (t) => {
   const { harness, frames } = await setup(t)
   for (const id of ["missing", "wrong", ""]) {
@@ -216,6 +279,7 @@ run(
       assert.equal(grant.outcome.optionId, expected)
       assert.equal((await ask("permanent")).outcome.optionId, "no")
       assert.deepEqual((await ask("ambiguous")).outcome, { outcome: "cancelled" })
+      assert.deepEqual((await ask("two-grants")).outcome, { outcome: "cancelled" })
       assert.equal((await ask("unsupported")).code, -32601)
       assert.equal((await ask("question")).action, "decline")
     }

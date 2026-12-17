@@ -221,7 +221,12 @@ fn exercise_adapters(drivers: &[(&str, &str)]) {
             let mut command = bench();
             command.arg("run");
             if application && matches!(agent, "opencode" | "gemini" | "antigravity") {
-                command.args(["--strategy", "shared"]);
+                let strategies = if suite == "concurrency" {
+                    "shared,per-session"
+                } else {
+                    "shared"
+                };
+                command.args(["--strategy", strategies]);
             }
             let out = command
                 .args([

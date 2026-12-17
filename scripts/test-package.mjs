@@ -18,6 +18,14 @@ try {
   assert(lock && typeof lock === "object" && "packages" in lock && lock.packages)
   assert.deepEqual(Object.keys(lock.packages), ["@lil-tech/harness-kit"])
   const kit = join(dir, "node_modules/@lil-tech/harness-kit")
+  // A renamed source must not leave an obsolete module in the tarball.
+  const sources = [...new Bun.Glob("**/*.ts").scanSync("packages/harness-kit/src")]
+  const modules = sources.flatMap((file) => [
+    file.replace(/\.ts$/, ".js"),
+    file.replace(/\.ts$/, ".d.ts"),
+  ])
+  const files = [...new Bun.Glob("**/*").scanSync(join(kit, "dist"))]
+  assert.deepEqual(files.sort(), modules.sort(), "Tarball modules must match sources")
   const manifest = await Bun.file(join(kit, "package.json")).text()
   assert.doesNotMatch(manifest, /"(catalog|workspace):/, "Packed dependencies must work with npm")
   const { name, version, exports, peerDependencies, peerDependenciesMeta } = JSON.parse(manifest)

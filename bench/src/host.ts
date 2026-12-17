@@ -43,7 +43,19 @@ function version(path: string) {
   return JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8")).version as string
 }
 
-const acp = isAcp ? (await import("@lil-tech/harness-kit/acp")).acp : undefined
+const createAcp = isAcp ? await configureAcp() : undefined
+
+async function configureAcp() {
+  const { acp } = await import("@lil-tech/harness-kit/acp")
+  const [model, authMethod, ...commandArgs] = args
+  assert(model)
+  return acp({
+    command: executable,
+    args: commandArgs,
+    model,
+    ...(authMethod && { authMethod }),
+  })
+}
 const codex = agent === "codex" ? await import("@lil-tech/harness-kit/codex") : undefined
 const claude =
   agent === "claude" && driver !== "typescript-cli"
@@ -95,17 +107,7 @@ function create(onSpawn: (id: number) => void) {
       waitForThreadClosed: true,
     })
   }
-  if (acp) {
-    const [model, authMethod, ...commandArgs] = args
-    assert(model)
-    return acp({
-      command: executable,
-      args: commandArgs,
-      onSpawn,
-      model,
-      ...(authMethod && { authMethod }),
-    })()
-  }
+  if (createAcp) return createAcp({ onSpawn })
   const mcp = args.indexOf("--mcp-config")
   return direct
     ? direct.createDirect(executable, args, onSpawn)

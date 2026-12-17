@@ -55,7 +55,7 @@
     }
   },
   "scripts": {
-    "build": "bun build ./src/*.ts ./src/*/*.ts --root=src --outdir=dist --no-bundle --target=node && tsc -p tsconfig.json --emitDeclarationOnly --composite false",
+    "build": "rm -rf ./dist && bun build ./src/*.ts ./src/*/*.ts --root=src --outdir=dist --no-bundle --target=node && tsc -p tsconfig.json --emitDeclarationOnly --composite false",
     "prepack": "bun run build && test ! -e README.md && cp ../../README.md README.md",
     "postpack": "rm -f README.md"
   },
