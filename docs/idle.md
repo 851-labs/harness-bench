@@ -1,6 +1,6 @@
 # Idle suite
 
-Codex and OpenCode run all five policies. Claude Code supports `keep-alive` and `shutdown-after-idle` with one worker per session. OpenCode uses ACP close and resume for eviction. A closed handle does not guarantee that the server freed the underlying memory.
+Codex, OpenCode, Gemini CLI and Antigravity run all five policies. Claude Code supports `keep-alive` and `shutdown-after-idle` with one worker per session. The ACP drivers use session close for eviction, then resume or load the same session ID. A closed handle does not guarantee that the server freed the underlying memory.
 
 A case warms each conversation with `turns - 1` real prompts, pauses the whole workload once, then revisits every session in reverse order. The final round starts with the two hottest threads when the LRU size is two. The clock for idle expiry starts at the end of the complete warm-up. This is a shared idle interval across the application.
 

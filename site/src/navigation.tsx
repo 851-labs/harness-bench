@@ -4,16 +4,15 @@ import type { Entry, Group } from "./benchmarks";
 const repo = "https://github.com/851-labs/lil-harness-kit";
 const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 
-function machine(entries: Entry[]) {
-  const { os, arch } = entries[0].run;
-  const dates = [...new Set(entries.map((e) => date.format(e.run.started_unix_ms)))];
+type Machine = { os: string; arch: string; started_unix_ms: number };
+function platform({ os, arch, started_unix_ms }: Machine, dates = date.format(started_unix_ms)) {
   return (
-    (os === "macos" ? "macOS" : os) +
-    " " +
-    (arch === "aarch64" ? "arm64" : arch) +
-    " · " +
-    dates.join(" – ")
+    (os === "macos" ? "macOS" : os) + " " + (arch === "aarch64" ? "arm64" : arch) + " · " + dates
   );
+}
+function machine(entries: Entry[]) {
+  const dates = [...new Set(entries.map((e) => date.format(e.run.started_unix_ms)))];
+  return platform(entries[0].run, dates.join(" – "));
 }
 
 function settings(group: Group) {
@@ -72,8 +71,9 @@ function Sections({ overview }: { overview: boolean }) {
           {label}
         </a>
       ))}
+      <a href="#acp">ACP</a>
     </nav>
   );
 }
 
-export { Arrow, Header, Sections, machine, repo, settings };
+export { Arrow, Header, Sections, machine, platform, repo, settings };

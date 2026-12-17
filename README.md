@@ -1,16 +1,16 @@
 # @lil-tech/harness-kit
 
-Run Codex and Claude Code from a Node.js app with one TypeScript session API. Stream text, observe tool calls, handle permission requests, cancel a turn, and resume a saved conversation.
+Run Codex, Claude Code and Agent Client Protocol (ACP) tools from a Node.js app with one TypeScript session API. Stream text, observe tool calls, handle permission requests, cancel a turn, and resume a saved conversation.
 
 ## Install
 
-Use Node.js 22.14+ with ESM and the native `codex` or `claude` executable on PATH.
+Use Node.js 22.14+ with ESM. Install the CLI you want to run and put its executable on `PATH`.
 
 ```sh
 npm install @lil-tech/harness-kit
 ```
 
-The shared API and Codex adapter have no external runtime dependencies. For Claude Code, also install the official Claude Agent SDK.
+The manager, Codex and ACP adapters have no external runtime dependencies. For Claude Code, also install the official Claude Agent SDK.
 
 ```sh
 npm install @anthropic-ai/claude-agent-sdk@^0.3.348
@@ -23,6 +23,7 @@ npm install --save-dev @types/node
 | `@lil-tech/harness-kit` | `createSessionManager`, shared types and `HarnessError` |
 | `@lil-tech/harness-kit/codex` | `createCodex()` starts one app-server on demand and shares it across threads |
 | `@lil-tech/harness-kit/claude-code` | `createClaudeCode()` runs a streaming SDK query per session |
+| `@lil-tech/harness-kit/acp` | `acp({ command, args })` returns a factory for an ACP v1 agent over stdio (v0.8+) |
 
 ## Manage conversations
 
@@ -49,7 +50,39 @@ try {
 
 Keep one manager per account and trust boundary. Register factories, with `claude: createClaudeCode` for Claude Code. Each conversation uses an application ID, adapter name and absolute working directory. A manager remembers native references in memory. Supply a `SessionStore` with `load(key)`, `save(key, ref)` and `delete(key)` to resume across restarts.
 
-Codex shares one server and keeps up to 32 idle threads. Claude Code runs one process per active session and keeps up to four idle processes for 60 seconds. Override these defaults with `policies`. Active turns are exempt from eviction. Use `chat.subscribe(listener)` for events across turns, `chat.close()` to retire a handle and `manager.close()` on shutdown. A failed turn is never replayed automatically.
+Codex shares one server and keeps up to 32 idle threads. Claude Code and ACP default to one process per session and keep up to four idle sessions per adapter for 60 seconds. Override these defaults with `policies`. Active turns are exempt from eviction. Use `chat.subscribe(listener)` for events across turns, `chat.close()` to retire a handle and `manager.close()` on shutdown. A failed turn is never replayed automatically.
+
+## OpenCode, Gemini CLI and Antigravity
+
+Register each ACP command under a name you choose. Each name gets its own worker pool. This example shares one OpenCode process across chats and uses the default policy for the other agents.
+
+```ts
+import { createSessionManager } from "@lil-tech/harness-kit"
+import { acp } from "@lil-tech/harness-kit/acp"
+
+const manager = createSessionManager({
+  adapters: {
+    opencode: acp({ command: "opencode", args: ["acp"] }),
+    gemini: acp({ command: "gemini", args: ["--acp"] }),
+    antigravity: acp({ command: "agy", args: ["acp"], authMethod: "gemini-api-key" }),
+  },
+  policies: { opencode: { strategy: "shared" } },
+})
+
+try {
+  const chat = manager.session({ agent: "opencode", id: "chat-42", cwd: process.cwd() })
+  const turn = chat.prompt("Where are the tests?")
+  for await (const event of turn.events) {
+    if (event.type === "text.delta") process.stdout.write(event.text)
+  }
+  const result = await turn.result
+  if (result.status === "failed") console.error(result.error.message)
+} finally {
+  await manager.close()
+}
+```
+
+Only the selected CLI starts. Configure its credentials first. The Antigravity example uses `GEMINI_API_KEY`. For another setup, select an authentication method advertised by your CLI. See the [ACP guide](https://github.com/851-labs/lil-harness-kit/blob/main/docs/acp.md) for models, MCP servers, forms and resume support, and [benchmarks](https://harness-kit.lil.tech/#acp) for process trade-offs.
 
 ## Use a low-level adapter
 
@@ -92,6 +125,15 @@ import { createClaudeCode } from "@lil-tech/harness-kit/claude-code"
 const harness = createClaudeCode()
 ```
 
+For ACP, call the factory to own the process directly.
+
+```ts
+import { acp } from "@lil-tech/harness-kit/acp"
+
+const createGemini = acp({ command: "gemini", args: ["--acp"] })
+const harness = createGemini()
+```
+
 ## Turn behavior
 
 - Keep a session open for follow-ups. A second concurrent prompt in the same session returns a `busy` failure. Separate sessions can run in parallel.
@@ -99,6 +141,7 @@ const harness = createClaudeCode()
 - Read `turn.events` once or skip the stream and await `turn.result`. The result resolves to `completed`, `cancelled`, or `failed`. A backlog exceeding 2,048 unread events raises `overflow` for the stream reader.
 - Pass an `AbortSignal` to `session.prompt(text, { signal })` or call `await turn.cancel()`. Await the result for the final outcome. Codex also offers `turn.steer?.(text)`.
 - Supply `onPermission(request, signal)` to `manager.session`, `start` or `resume` for native approval requests. Resolve to `"allow-once"` or `"deny"`. Missing or failed handlers deny the request. Native CLI tool and sandbox settings still apply.
+- ACP agents can also request form input through `onQuestion(request, signal)`. Return the reviewed answers or `null` to decline.
 - Close the harness to release its sessions and processes.
 
 [Source](https://github.com/851-labs/lil-harness-kit) · [Benchmarks](https://harness-kit.lil.tech/) · MIT

@@ -1,22 +1,24 @@
 # Running harness-bench
 
-Use the Rust `harness-bench` CLI to compare the [TypeScript session manager](session-manager.md), [low-level adapters](adapters.md) and native clients for Codex, Claude Code and OpenCode. A local server checks conversation history and streams deterministic replies without a model account or API key.
+Use the Rust `harness-bench` CLI to compare the [TypeScript session manager](session-manager.md), [low-level adapters](adapters.md) and native clients for Codex, Claude Code, OpenCode, Gemini CLI and Antigravity. A local server checks conversation history and streams deterministic replies without a model account or API key.
 
-[Published results](https://harness-kit.lil.tech/) · [Methodology](methodology.md) · [Manager comparison](manager-benchmark.md)
+[Published results](https://harness-kit.lil.tech/) · [Methodology](methodology.md) · [Manager comparison](manager-benchmark.md) · [ACP comparison](acp-benchmark.md)
 
 ## Quick start
 
-The default Rust driver needs Rust 1.88+, Cargo and the selected native executable. It runs independently of Node and Bun. The published baseline used Apple Silicon macOS with Codex 0.178.0, Claude Code 2.1.348 and OpenCode 2.5.1.
+The default Rust driver needs Rust 1.88+, Cargo and the selected native executable. The driver runs independently of Node and Bun. The selected CLI can still require a runtime, as Gemini CLI does. The published baseline used Apple Silicon macOS with Codex 0.178.0, Claude Code 2.1.348 and OpenCode 2.5.1.
 
 ```sh
 cargo install --locked --path .
 harness-bench run --harness codex --output results/codex
 harness-bench run --harness claude --output results/claude
 harness-bench run --harness opencode --output results/opencode
+harness-bench run --harness gemini --output results/gemini
+harness-bench run --harness antigravity --output results/antigravity
 harness-bench report results/claude
 ```
 
-To run from the checkout, use `cargo run --locked --release -- run`. The defaults are Codex and the lifecycle suite. Supply a binary outside PATH with `--codex PATH`, `--claude PATH` or `--opencode PATH` alongside its matching `--harness`. Use `--dry-run` to inspect the plan without launching a CLI.
+To run from the checkout, use `cargo run --locked --release -- run`. The defaults are Codex and the lifecycle suite. Supply a binary outside PATH with `--codex PATH`, `--claude PATH`, `--opencode PATH`, `--gemini PATH` or `--agy PATH` alongside its matching `--harness`. Use `--dry-run` to inspect the plan without launching a CLI.
 
 ## Benchmark the adapters
 
@@ -28,12 +30,17 @@ bun run build
 cargo run --locked --release -- run --harness codex --driver typescript --strategy shared
 cargo run --locked --release -- run --harness claude --driver typescript
 cargo run --locked --release -- run --harness claude --driver typescript-cli
+cargo run --locked --release -- run --harness gemini --driver typescript --strategy shared
+cargo run --locked --release -- run --harness antigravity --driver typescript-manager --strategy shared
 
 # Six interleaved rounds for Codex and Claude Code, including native controls.
 bun run bench:adapters results/comparison
 
 # Compare the session manager with manual use of the same adapters.
 bun run bench:manager results/manager
+
+# ACP lifecycle comparison followed by four simultaneous prompts per wave.
+bun run bench:acp results/acp
 ```
 
 `typescript-cli` is a private direct Claude CLI control for measuring the SDK. See [the manager comparison](manager-benchmark.md) and [driver methodology](methodology.md#typescript-drivers) for supported cases, clocks and memory accounting.
@@ -45,6 +52,8 @@ bun run bench:manager results/manager
 | [Codex](https://github.com/openai/codex) | app-server over stdio | All five | All five | All four scenarios | All seven |
 | [Claude Code](https://code.claude.com/docs/en/cli-reference) | Bidirectional stream-json | Per turn or per session | Keep alive or stop after idle | Per session, excluding crash | Text, stream, long context, MCP |
 | [OpenCode v2](https://opencode.ai/docs/cli/acp/) | ACP over stdio | All five | All five | All four scenarios | Text, stream, long context, MCP, provider error |
+| Gemini CLI | ACP over stdio | All five | All five | Steady, slow peer, cancel | Text, stream, long context |
+| Antigravity CLI | ACP over stdio | All five | All five | Steady, slow peer, cancel | Text, stream, long context |
 
 Each suite defaults to supported cases. Unsupported requests fail during planning. Claude Code uses one process per conversation for persistent strategies. OpenCode starts a private server with each ACP client. Its `session/close` detaches the conversation without guaranteeing memory reclamation. See [adapter details](methodology.md#execution).
 
@@ -76,7 +85,7 @@ Use `harness-bench run --help` for all options. Comma-separated lists expand int
 
 ## Compare process lifetimes
 
-| Strategy | App-server lifetime | What happens on the next prompt |
+| Strategy | Worker lifetime | What happens on the next prompt |
 | --- | --- | --- |
 | `per-turn` | One process per prompt | Launch a new server and resume by saved thread ID |
 | `per-session` | One process per conversation | Use the same loaded thread |
@@ -113,7 +122,7 @@ bun run site:build
 bun run site:preview
 ```
 
-The [site](../site/) uses TanStack Start to render static pages from one [aggregate JSON file](../site/benchmarks.json). Exports currently accept native Rust runs only. Keep TypeScript comparisons local with `harness-bench report`. Push the reviewed export to `main` to publish it via Cloudflare Workers Builds. See [publishing](publishing.md) for the collection script, validation checks and deployment settings.
+The [site](../site/) uses TanStack Start to render the [native baseline](../site/benchmarks.json) and a separate [ACP comparison](acp-benchmark.md). The `export` command accepts native Rust runs. Inspect individual TypeScript runs with `harness-bench report`. Push the reviewed export to `main` to publish it via Cloudflare Workers Builds. See [publishing](publishing.md) for the collection script, validation checks and deployment settings.
 
 ## Development
 
@@ -126,17 +135,18 @@ bun run test:node  # Compiled SDK on Node.js
 bun run test:package  # Install the tarball in an isolated app
 bun run format:check
 bun run test:live  # Node, Codex and Claude Code with loopback replay
+bun run test:acp   # Rust and TypeScript with opencode, gemini and agy on PATH
 
 cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
-# All live tests need the built TS package and all three CLIs on PATH.
+# All live tests need the built TS package and all five CLIs on PATH.
 cargo test --workspace --locked -- --include-ignored --test-threads=1
 cargo tree --workspace --locked --depth 1
 ```
 
-- [Harness selection](../src/harness.rs) routes to the [Codex](../crates/clients/src/codex/mod.rs), [Claude Code](../crates/clients/src/claude.rs) and [OpenCode](../crates/clients/src/opencode.rs) clients.
-- [Replay](../crates/replay/src/lib.rs) checks transcripts and streams [Responses](../crates/replay/src/protocol.rs) or [Messages](../crates/replay/src/messages.rs) events. The [MCP fixture](../src/mock_mcp.rs) is a mode of this binary.
+- [Harness selection](../src/harness.rs) routes to the [Codex](../crates/clients/src/codex/mod.rs), [Claude Code](../crates/clients/src/claude.rs) and [ACP](../crates/clients/src/acp.rs) clients.
+- [Replay](../crates/replay/src/lib.rs) checks transcripts and streams [Responses](../crates/replay/src/protocol.rs), [Messages](../crates/replay/src/messages.rs) or [GenerateContent](../crates/replay/src/generate.rs) events. The [MCP fixture](../src/mock_mcp.rs) is a mode of this binary.
 - [Plans](../src/plan.rs), [policies](../src/policy.rs), [serial trials](../src/trial.rs) and [concurrent trials](../src/concurrency.rs) define the workload. [Reporting](../src/report.rs) aggregates the results.
 
 The workspace uses `serde` and `serde_json` for records and messages, `tokio` for child processes, timeouts and cancellation, `anyhow` for error context and `libc` for resource measurements and child cleanup on macOS and Linux. Replay uses the standard library and `serde_json`.

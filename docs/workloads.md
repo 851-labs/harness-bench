@@ -8,7 +8,7 @@ harness-bench run --suite workloads --scenario tool,mcp --strategy shared,shared
 harness-bench run --suite workloads --scenario provider-error,disconnect
 ```
 
-Codex supports all seven scenarios. Both additional harnesses support text, stream, long-context and MCP. OpenCode also supports provider-error. The default strategy is shared for Codex and OpenCode and per-session for Claude Code. Use `--strategy per-session` for the common policy used in the published workload results. Serial turn timings include process and thread setup as in the [lifecycle suite](methodology.md#execution). See [harnesses](methodology.md#harnesses) for the transport, replay engine and processes measured for each agent.
+Codex supports all seven scenarios. Gemini CLI and Antigravity support text, stream and long-context. Claude Code and OpenCode also support MCP. OpenCode supports provider-error with the Rust driver. The default strategy is per-session for Claude Code and shared for the other agents. Use `--strategy per-session` for the common policy used in the published workload results. Serial turn timings include process and thread setup as in the [lifecycle suite](methodology.md#execution). See [harnesses](methodology.md#harnesses) for the transport, replay engine and processes measured for each agent.
 
 | Scenario | Behavior |
 | --- | --- |
@@ -16,7 +16,7 @@ Codex supports all seven scenarios. Both additional harnesses support text, stre
 | stream | A 512-byte reply, with the first delta after 75 ms and subsequent 32-byte chunks every 10 ms |
 | long-context | Add 128 KiB of generated source text to each initial prompt and validate the restored history on follow-up |
 | tool | Register the dynamic function `bench_echo` on thread creation and answer one `item/tool/call` per turn |
-| mcp | Have Codex start this binary as a local stdio MCP server and invoke the same echo operation |
+| mcp | Have the agent start this binary as a local stdio MCP server and invoke the same echo operation |
 | provider-error | Inject a marked HTTP 400 on a disposable thread and verify a subsequent successful turn |
 | disconnect | Close a response after a single partial delta and require Codex to report the stream failure |
 

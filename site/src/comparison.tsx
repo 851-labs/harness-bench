@@ -42,11 +42,11 @@ function MetricName({ data }: { data: Measurement }) {
   );
 }
 
-function Agent({ entry }: { entry: Entry }) {
+function Agent({ harness, version }: { harness: string; version: string }) {
   return (
-    <span className={"agent " + entry.plan.harness}>
-      {harnesses[entry.plan.harness]}
-      <span className="version">v{entry.run.summary.harness_version}</span>
+    <span className={"agent " + harness}>
+      {harnesses[harness]}
+      <span className="version">v{version}</span>
     </span>
   );
 }
@@ -99,8 +99,8 @@ function Caveat({ group }: { group: Group }) {
     return null;
   return (
     <p className="caveat">
-      For keep alive and stop after idle, Claude Code uses a process per session. Codex and OpenCode
-      share one.
+      For keep alive and stop after idle, Claude Code uses a process per session. The other agents
+      share one process per agent.
     </p>
   );
 }
@@ -135,7 +135,7 @@ function Comparison({ group, metric }: { group: Group; metric: Metric }) {
               <th scope="col">Strategy</th>
               {entries.map((entry) => (
                 <th scope="col" key={entry.plan.harness}>
-                  <Agent entry={entry} />
+                  <Agent harness={entry.plan.harness} version={entry.run.summary.harness_version} />
                 </th>
               ))}
             </tr>

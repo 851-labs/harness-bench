@@ -8,8 +8,11 @@ if (sections.length) {
   function updateSection() {
     // Use the same landing position as native fragment links, including on phones.
     const boundary = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 2;
-    const current =
-      sections.findLast((s) => s.target.getBoundingClientRect().top <= boundary) || sections[0];
+    // The final section can be shorter than the viewport on large displays.
+    const atEnd = scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 1;
+    const current = atEnd
+      ? sections.at(-1)
+      : sections.findLast((s) => s.target.getBoundingClientRect().top <= boundary) || sections[0];
     if (current === active) return;
     active?.link.removeAttribute("aria-current");
     current.link.setAttribute("aria-current", "location");

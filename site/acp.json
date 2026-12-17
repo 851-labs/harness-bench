@@ -1,0 +1,176 @@
+{
+  "format": 1,
+  "kit": "0.8.0",
+  "node": "26.15.0",
+  "os": "macos",
+  "arch": "aarch64",
+  "started_unix_ms": 1797494641383,
+  "rounds": 8,
+  "sessions": 4,
+  "workspaces": 2,
+  "turns": 3,
+  "agents": [
+    {
+      "harness": "opencode",
+      "version": "2.5.1",
+      "rows": [
+        {
+          "strategy": "per-turn",
+          "rust": 405.5535625,
+          "adapter": 403.47239575000003,
+          "manual": 402.41123949999997,
+          "manager": 403.87510425,
+          "retained": 0
+        },
+        {
+          "strategy": "per-session",
+          "rust": 16.46290625,
+          "adapter": 16.24209325,
+          "manual": 16.76173975,
+          "manager": 16.4775935,
+          "retained": 1210.6034202575684
+        },
+        {
+          "strategy": "per-workspace",
+          "rust": 14.28964575,
+          "adapter": 15.09603125,
+          "manual": 14.54665625,
+          "manager": 14.55378125,
+          "retained": 652.8408126831055
+        },
+        {
+          "strategy": "shared",
+          "rust": 12.415823,
+          "adapter": 13.0506665,
+          "manual": 12.62388525,
+          "manager": 12.661187250000001,
+          "retained": 405.6040802001953
+        }
+      ],
+      "parallel": [
+        {
+          "strategy": "per-session",
+          "rate": 19.157195867639665,
+          "warm": 50.20720972369331,
+          "latency": 71.76984375,
+          "retained": 1162.8455505371094
+        },
+        {
+          "strategy": "shared",
+          "rate": 18.82688729511741,
+          "warm": 46.74128198226843,
+          "latency": 74.812625,
+          "retained": 351.0260238647461
+        }
+      ]
+    },
+    {
+      "harness": "gemini",
+      "version": "0.74.0",
+      "rows": [
+        {
+          "strategy": "per-turn",
+          "rust": 498.35810399999997,
+          "adapter": 483.20489575,
+          "manual": 491.534042,
+          "manager": 497.21772925,
+          "retained": 0
+        },
+        {
+          "strategy": "per-session",
+          "rust": 3.16238525,
+          "adapter": 2.9985315,
+          "manual": 2.976625,
+          "manager": 2.9973125,
+          "retained": 954.8699913024902
+        },
+        {
+          "strategy": "per-workspace",
+          "rust": 2.4229267500000002,
+          "adapter": 2.4587397500000003,
+          "manual": 2.503802,
+          "manager": 2.3327605,
+          "retained": 490.07775497436523
+        },
+        {
+          "strategy": "shared",
+          "rust": 1.484,
+          "adapter": 1.79673975,
+          "manual": 1.6923540000000001,
+          "manager": 1.89703125,
+          "retained": 266.49121475219727
+        }
+      ],
+      "parallel": [
+        {
+          "strategy": "per-session",
+          "rate": 14.380642359584836,
+          "warm": 71.60840856640937,
+          "latency": 54.264573,
+          "retained": 975.8013153076172
+        },
+        {
+          "strategy": "shared",
+          "rate": 14.707997204474855,
+          "warm": 64.40996979468338,
+          "latency": 59.271499999999996,
+          "retained": 271.2727508544922
+        }
+      ]
+    },
+    {
+      "harness": "antigravity",
+      "version": "1.5.32",
+      "rows": [
+        {
+          "strategy": "per-turn",
+          "rust": 148.26347925,
+          "adapter": 135.392979,
+          "manual": 143.20711475000002,
+          "manager": 136.00431250000003,
+          "retained": 0
+        },
+        {
+          "strategy": "per-session",
+          "rust": 18.286385499999998,
+          "adapter": 17.15632275,
+          "manual": 17.447896,
+          "manager": 19.5294165,
+          "retained": 541.7225723266602
+        },
+        {
+          "strategy": "per-workspace",
+          "rust": 16.932573249999997,
+          "adapter": 16.546177,
+          "manual": 18.095572750000002,
+          "manager": 19.31280225,
+          "retained": 291.86915588378906
+        },
+        {
+          "strategy": "shared",
+          "rust": 16.51485375,
+          "adapter": 17.01265625,
+          "manual": 18.297219,
+          "manager": 18.173635500000003,
+          "retained": 154.32906341552734
+        }
+      ],
+      "parallel": [
+        {
+          "strategy": "per-session",
+          "rate": 36.693285030585706,
+          "warm": 53.48494018552218,
+          "latency": 70.0971245,
+          "retained": 578.7929763793945
+        },
+        {
+          "strategy": "shared",
+          "rate": 40.33774749649818,
+          "warm": 50.55839397314162,
+          "latency": 71.69744800000001,
+          "retained": 172.55567169189453
+        }
+      ]
+    }
+  ]
+}

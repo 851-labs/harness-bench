@@ -51,6 +51,8 @@ const harnesses: Record<string, string> = {
   codex: "Codex",
   claude: "Claude Code",
   opencode: "OpenCode",
+  gemini: "Gemini CLI",
+  antigravity: "Antigravity",
 };
 const scenarios: Record<string, string> = {
   steady: "Steady load",
@@ -337,32 +339,45 @@ function strategyKeys(group: Group) {
 }
 
 // Both table orientations and the permanent metric links use the same readings.
-// Scale the bars across a matched plan, but compare policies within each CLI.
-function measure(group: Group, metric: Metric) {
-  const [title, unit, read, definition] = metrics[metric];
-  const higher = metric === "rate";
-  const series = group.entries.map(({ plan, rows }) => {
-    const values = new Map<string, number>();
-    for (const row of rows) {
-      const value = read(row);
-      if (value != null) values.set(row.strategy, value);
-    }
+// Scale the bars across a matched plan and compare policies within each CLI.
+function column(
+  title: string,
+  unit: string,
+  definition: string,
+  data: { harness: string; values: Map<string, number> }[],
+  higher = false,
+) {
+  const series = data.map(({ harness, values }) => {
     const readings = [...values.values()];
     // Include visible ties, and avoid marking a winner for a single distinct result.
     const best =
       new Set(readings.map(format)).size > 1
         ? format((higher ? Math.max : Math.min)(...readings))
         : null;
-    return { harness: plan.harness, values, best };
+    return { harness, values, best };
   });
   const max = Math.max(0, ...series.flatMap((s) => [...s.values.values()]));
-  return { metric, title, unit, definition, higher, series, max };
+  return { title, unit, definition, higher, series, max };
 }
 
-type Measurement = ReturnType<typeof measure>;
+function measure(group: Group, metric: Metric) {
+  const [title, unit, read, definition] = metrics[metric];
+  const data = group.entries.map(({ plan, rows }) => {
+    const values = new Map<string, number>();
+    for (const row of rows) {
+      const value = read(row);
+      if (value != null) values.set(row.strategy, value);
+    }
+    return { harness: plan.harness, values };
+  });
+  return column(title, unit, definition, data, metric === "rate");
+}
+
+type Measurement = ReturnType<typeof column>;
 
 export {
   anchor,
+  column,
   command,
   format,
   groups,

@@ -11,7 +11,9 @@ The Rust-controlled drivers create the servers and threads before the first wave
 
 Each round visits the sessions in ascending order, splitting them into waves of up to the requested width. All prompts in a wave share a start timestamp. An async driver per worker submits turns and routes interleaved updates by session and RPC or turn ID. Claude Code has one session per worker. Replay paces the connections independently. The next wave starts only after all members of the current wave finish.
 
-Codex and OpenCode support all four policies. Claude Code supports `per-session` and the steady, head-of-line and cancel scenarios.
+Codex, OpenCode, Gemini CLI and Antigravity support all four policies. The crash probe runs on the Rust drivers for Codex and OpenCode. Claude Code supports `per-session` and the steady, head-of-line and cancel scenarios.
+
+[The ACP comparison](acp-benchmark.md#parallel-sessions) measures both overall and warm throughput for the session manager. A fresh OpenCode home needs one worker to finish its database setup before the others launch. Bind a single ACP factory to the manager so the workers share this first handshake guard.
 
 The policies are `shared`, `bounded-pool` (session number striped across slots), `per-workspace` and `per-session`. All retain threads. With two workspaces and two pool slots the two assignments are equivalent.
 
@@ -21,7 +23,7 @@ Widths above one default to all supported scenarios. Width one defaults to stead
 
 - **steady** uses the same first-text delay for every request. The default is 50 ms.
 - **head-of-line** adds a delay to session 1. Compare its peers with steady at the same width. At least two concurrent turns are required.
-- **cancel** holds session 1 after the first partial text. The client sends Codex `turn/interrupt`, Claude Code’s interrupt control request or OpenCode `session/cancel`. It verifies an interrupted completion and checks every other reply. The partial turn contributes to elapsed time. Successful latency and throughput counts exclude it.
+- **cancel** holds session 1 after the first partial text. The client sends Codex `turn/interrupt`, Claude Code’s interrupt control request or ACP `session/cancel`. It verifies an interrupted completion and checks every other reply. The partial turn contributes to elapsed time. Successful latency and throughput counts exclude it.
 - **crash** uses a disposable thread on the server that hosts session 1. Once its probe starts streaming, the driver stops that process (including the private OpenCode server), starts a replacement and resumes all measured conversations assigned to the failed server. Other servers keep running. The trial checks history on every returning thread. This tests recovery of committed turns. It leaves reconstruction of partially generated answers outside the measurement.
 
 ## Report

@@ -9,6 +9,7 @@ assert(pages.includes("index.html"), "Missing benchmark homepage");
 
 // All results are in the HTML. No hydration or client data fetch is needed.
 copyFileSync("benchmarks.json", join(output, "benchmarks.json"));
+copyFileSync("acp.json", join(output, "acp.json"));
 copyFileSync("node_modules/@fontsource-variable/inter/LICENSE", join(output, "inter-license.txt"));
 for (const path of files) {
   if (path.startsWith("assets/") && path.endsWith(".js")) rmSync(join(output, path));
@@ -26,6 +27,45 @@ const values = (html) =>
   ].map(([, agent, value, unit]) => [agent, value, unit].join(" "));
 const links = (html) => new Set([...html.matchAll(/<a href="(\/[^"#]+\/)"/g)].map((m) => m[1]));
 const comparisons = new Set();
+
+// The SDK snapshot has a separate protocol, release and comparison design.
+// Verify every visible cell against its exported agent, strategy and driver.
+const acp = JSON.parse(readFileSync("acp.json", "utf8"));
+assert.equal(acp.format, 1);
+assert.deepEqual(
+  acp.agents.map((agent) => agent.harness),
+  ["opencode", "gemini", "antigravity"],
+);
+const section = report.match(/<section id="acp"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+assert(section && report.includes('href="#acp"'), "Missing ACP report section");
+const tables = [...section.matchAll(/<table [^>]*>([\s\S]*?)<\/table>/g)].map((m) =>
+  values(m[1]).map((v) => v.replace(" best ", " ")),
+);
+assert.equal(tables.length, 4);
+function checkAcp(key, strategies, fields) {
+  const expected = (agent, strategy, field) => {
+    const value = agent[key].find((row) => row.strategy === strategy)[field];
+    assert(Number.isFinite(value) && value >= 0);
+    const unit = { retained: "MiB", rate: "turns/s", warm: "turns/s" }[field] ?? "ms";
+    return [agent.harness, value > 0 && value < 0.1 ? "&lt;0.1" : value.toFixed(1), unit].join(" ");
+  };
+  assert.deepEqual(
+    tables.shift(),
+    acp.agents.flatMap((a) => strategies.flatMap((s) => fields.map((f) => expected(a, s, f)))),
+    "Wrong ACP desktop reading",
+  );
+  assert.deepEqual(
+    tables.shift(),
+    strategies.flatMap((s) => fields.flatMap((f) => acp.agents.map((a) => expected(a, s, f)))),
+    "Wrong ACP mobile reading",
+  );
+}
+checkAcp(
+  "rows",
+  ["per-turn", "per-session", "per-workspace", "shared"],
+  ["rust", "adapter", "manual", "manager", "retained"],
+);
+checkAcp("parallel", ["per-session", "shared"], ["rate", "warm", "latency", "retained"]);
 
 for (const [, article] of report.matchAll(/<article [^>]*>([\s\S]*?)<\/article>/g)) {
   const [wide, narrow] = [...article.matchAll(/<table [^>]*>([\s\S]*?)<\/table>/g)].map(

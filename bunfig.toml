@@ -4,7 +4,7 @@ linker = "isolated"
 [fmt]
 printWidth = 100
 semi = false
-ignorePatterns = ["**/*.gen.ts", "site/benchmarks.json", "**/*.md"]
+ignorePatterns = ["**/*.gen.ts", "site/benchmarks.json", "site/acp.json", "**/*.md"]
 
 [[fmt.overrides]]
 files = ["site/**"]
