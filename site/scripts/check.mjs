@@ -42,6 +42,12 @@ for (const [, article] of report.matchAll(/<article [^>]*>([\s\S]*?)<\/article>/
 assert.equal(comparisons.size, pages.length - 1, "Every comparison must appear on the report");
 for (const path of pages) {
   const html = readFileSync(join(output, path), "utf8");
+  const canonical = "https://harness-kit.lil.tech/" + path.replace(/index\.html$/, "");
+  assert(html.includes(`rel="canonical" href="${canonical}"`), "Wrong canonical URL in " + path);
+  assert(html.includes('name="color-scheme" content="light dark"'), "Missing color schemes in " + path);
+  for (const scheme of ["light", "dark"]) {
+    assert(html.includes(`name="theme-color" media="(prefers-color-scheme: ${scheme})"`), "Missing " + scheme + " theme in " + path);
+  }
   assert(html.includes("<tbody><tr>"), "No results in " + path);
   const measured = [...html.matchAll(/<td\b(?! class="missing")/g)].length;
   assert.equal(values(html).length, measured, "Missing value or inline unit in " + path);

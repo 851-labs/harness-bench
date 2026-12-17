@@ -1,12 +1,12 @@
 # Publish a benchmark
 
-The [benchmark site](https://harness-bench.851.workers.dev/) uses TanStack Start to turn one [JSON export](../site/benchmarks.json) into a single scrollable report. Select a suite or a scenario to jump to its results. Each metric name also links to a standalone comparison with the definition and reproduction commands. Cloudflare Workers serves the static pages, the Inter font and the original export. JavaScript highlights the current section and adds a copy button to each command.
+The [benchmark site](https://harness-kit.lil.tech/) uses TanStack Start to turn one [JSON export](../site/benchmarks.json) into a single scrollable report. Select a suite or a scenario to jump to its results. Each metric name also links to a standalone comparison with the definition and reproduction commands. Cloudflare Workers serves the static pages, the Inter font and the original export. JavaScript highlights the current section and adds a copy button to each command.
 
 The opening charts use one worker per session. In each scenario summary, compare the bars across a row. In the detailed tables, each metric has its own scale across the strategies and agents in that test. Bold values mark the best strategy for each agent, including ties at the displayed precision. A dash means the measurement is unavailable. On narrow screens the agents appear across the top, with the metrics grouped by strategy.
 
 ## Reproduce the baseline
 
-To reproduce one comparison, select a metric name in the [report](https://harness-bench.851.workers.dev/) and copy the command for your agent under **Run locally**. Match the CLI version in the table and run one command at a time on an idle machine.
+To reproduce one comparison, select a metric name in the [report](https://harness-kit.lil.tech/) and copy the command for your agent under **Run locally**. Match the CLI version in the table and run one command at a time on an idle machine.
 
 For the full baseline, install [Rust, Cargo and all three native CLIs](../README.md#quick-start). From the repository root, run the [collection script](../scripts/measure.sh) with a new results directory.
 
@@ -58,6 +58,6 @@ Review the export and commit `site/benchmarks.json`. Push to `main` to publish i
 
 ## Cloudflare deployment
 
-[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/) connects the `harness-bench` Worker to [`851-labs/lil-harness-kit`](https://github.com/851-labs/lil-harness-kit). Each push to `main` runs `npm run build` followed by `npm run deploy` from `site/`. Preview builds are disabled. The [Worker configuration](../site/wrangler.jsonc) publishes only `site/dist/client`. Deployments use the checked-in export and never launch an agent.
+[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/) connects the `harness-bench` Worker to [`851-labs/lil-harness-kit`](https://github.com/851-labs/lil-harness-kit). Each push to `main` runs `npm run build` followed by `npm run deploy` from `site/`. The [Worker configuration](../site/wrangler.jsonc) serves `site/dist/client` at [harness-kit.lil.tech](https://harness-kit.lil.tech/). The `workers.dev` address and preview URLs are disabled. Deployments use the checked-in export and never launch an agent.
 
 The connection lives in Cloudflare under **Settings → Builds**. To reproduce a deployment manually, run the same two npm commands from `site/` after `npm ci` with an authenticated Wrangler session.
