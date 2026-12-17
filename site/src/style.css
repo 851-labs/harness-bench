@@ -80,7 +80,7 @@ header, .group-heading { display: flex; justify-content: space-between; align-it
   color: var(--muted);
 }
 .sections a { display: flex; align-items: center; min-height: var(--nav-height); margin-bottom: -1px; border-bottom: 2px solid transparent; }
-.sections a:hover { color: var(--ink); border-color: var(--border); }
+.sections a:hover { color: var(--ink); }
 .sections [aria-current] { font-weight: 630; color: var(--ink); border-color: var(--ink); }
 .meta, .notes { font-size: .75rem; color: var(--muted); }
 .meta { font-variant-numeric: tabular-nums; }
