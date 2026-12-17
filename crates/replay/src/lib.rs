@@ -57,7 +57,8 @@ impl Api {
             Self::Responses => tool::NAME,
             Self::Claude => "mcp__bench__bench_echo",
             Self::OpenCode => "bench_bench_echo",
-            Self::Gemini | Self::Antigravity => "bench_echo",
+            Self::Gemini => "mcp_bench_bench_echo",
+            Self::Antigravity => "call_mcp_tool",
         }
     }
 }
@@ -150,12 +151,14 @@ impl Script {
             } else {
                 body["input"].as_array()?.last()?["content"][0]["text"] == PROBE
             };
-        let stream = if generate {
-            generate::stream
-        } else if messages {
-            messages::stream
-        } else {
-            protocol::stream
+        let stream = |model: &str, session, turn, config, call| {
+            if generate {
+                generate::stream(model, session, turn, config, call)
+            } else if messages {
+                messages::stream(body, model, session, turn, config, call)
+            } else {
+                protocol::stream(model, session, turn, config, call)
+            }
         };
         if probe {
             if !scenario.requires_probe() {

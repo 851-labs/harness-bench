@@ -25,13 +25,46 @@ pub(super) fn is_probe(body: &Value) -> bool {
     matches!(body["messages"].as_array().map(Vec::as_slice),Some([msg]) if msg["role"] == "user" && plain(&msg["content"]) == Some(PROBE))
 }
 
+// OpenCode can advertise the MCP namespace through Code Mode instead of
+// listing a direct tool. Only request the fixed echo call, never client code.
+fn mcp_name(body: &Value, config: Config) -> &'static str {
+    let advertises_bench = |block: &Value| {
+        block["type"] == "text"
+            && block["text"].as_str().is_some_and(|text| {
+                text.starts_with("# Code Mode\n")
+                    && text
+                        .lines()
+                        .any(|line| line == "- bench (1 tool, none shown)")
+            })
+    };
+    if config.api == super::Api::OpenCode
+        && config.scenario == Scenario::Mcp
+        && body["system"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(advertises_bench))
+    {
+        "execute"
+    } else {
+        config.api.mcp_name()
+    }
+}
+
+fn mcp_input(name: &str, session: usize, turn: usize) -> Value {
+    let args = tool::arguments(session, turn);
+    if name == "execute" {
+        json!({"code":format!("return await tools.bench.bench_echo({args})")})
+    } else {
+        args
+    }
+}
+
 pub(super) fn identify(body: &Value, config: Config) -> Option<(usize, usize, bool)> {
     if body["stream"] != true || config.scenario == Scenario::Tool {
         return None;
     }
     let mut iter = body["messages"].as_array()?.iter();
     let mcp = config.scenario == Scenario::Mcp;
-    let tool_name = config.api.mcp_name();
+    let tool_name = mcp_name(body, config);
     if mcp
         && !body["tools"]
             .as_array()?
@@ -63,7 +96,7 @@ pub(super) fn identify(body: &Value, config: Config) -> Option<(usize, usize, bo
                 || call["type"] != "tool_use"
                 || call["id"] != tool::call_id(id, turn)
                 || call["name"] != tool_name
-                || call["input"] != tool::arguments(id, turn)
+                || call["input"] != mcp_input(tool_name, id, turn)
                 || receipt["role"] != "user"
                 || result["type"] != "tool_result"
                 || result["is_error"] == true
@@ -87,6 +120,7 @@ pub(super) fn identify(body: &Value, config: Config) -> Option<(usize, usize, bo
 }
 
 pub(super) fn stream(
+    body: &Value,
     model: &str,
     session: usize,
     turn: usize,
@@ -107,13 +141,14 @@ pub(super) fn stream(
         "stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":12,"output_tokens":0}
     }}));
     if call {
+        let name = mcp_name(body, config);
         emit(
             json!({"type":"content_block_start","index":0,"content_block":{
-                "type":"tool_use","name":config.api.mcp_name(),"id":tool::call_id(session,turn),"input":{}
+                "type":"tool_use","name":name,"id":tool::call_id(session,turn),"input":{}
             }}),
         );
         emit(json!({"type":"content_block_delta","index":0,"delta":{
-            "type":"input_json_delta","partial_json":tool::arguments(session,turn).to_string()
+            "type":"input_json_delta","partial_json":mcp_input(name, session,turn).to_string()
         }}));
     } else {
         emit(
@@ -170,6 +205,52 @@ mod tests {
         body["stream"] = json!(false);
         assert!(identify(&body, config).is_none());
     }
+    #[test]
+    fn code_mode_requires_the_advertised_namespace_and_exact_echo_script() {
+        let config = Config {
+            api: Api::OpenCode,
+            scenario: Scenario::Mcp,
+            turns: 2,
+            ..Config::default()
+        };
+        let script = r#"return await tools.bench.bench_echo({"session":1,"turn":1})"#;
+        let mut body = json!({
+            "stream":true, "tools":[{"name":"execute"}],
+            "system":[{"type":"text","text":"# Code Mode\n\n- bench (1 tool, none shown)\n"}],
+            "messages":[{"role":"user","content":prompt(1)}]
+        });
+        assert_eq!(identify(&body, config), Some((1, 1, false)));
+        let sse = stream(&body, "bench", 1, 1, config, true);
+        assert!(sse.contains(r#""name":"execute""#));
+        let args = json!({"code":script});
+        assert!(sse.contains(&json!(args.to_string()).to_string()));
+        body["messages"].as_array_mut().unwrap().extend([
+            json!({"role":"assistant","content":[{"type":"tool_use","id":"call_1_1","name":"execute","input":args}]}),
+            json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1_1","content":tool::result(1,1)}]})
+        ]);
+        assert_eq!(identify(&body, config), Some((1, 1, true)));
+        for bad in [
+            "/tools",
+            "/system",
+            "/messages/1/content/0/input/code",
+            "/messages/2/content/0/content",
+        ] {
+            let mut invalid = body.clone();
+            *invalid.pointer_mut(bad).unwrap() = json!("wrong");
+            assert!(identify(&invalid, config).is_none());
+        }
+        assert!(
+            identify(
+                &body,
+                Config {
+                    api: Api::Claude,
+                    ..config
+                }
+            )
+            .is_none()
+        );
+    }
+
     #[test]
     fn mcp_requires_the_matching_harness_name_arguments_and_receipt() {
         for api in [Api::Claude, Api::OpenCode] {

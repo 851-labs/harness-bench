@@ -1,7 +1,7 @@
 //! Gemini GenerateContent SSE replay. Validate each prompt and every prior
 //! answer, including across a new ACP process. Titles never advance a turn.
 
-use super::{Api, Config, input, protocol, text};
+use super::{Api, Config, Scenario, input, protocol, text, tool};
 use serde_json::{Value, json};
 use std::fmt::Write;
 
@@ -77,15 +77,84 @@ fn restarted(value: &str) -> bool {
         && !notice.contains("<USER_REQUEST>")
 }
 
+// Gemini publishes a qualified function. Antigravity dispatches lazy
+// tools through a single function and records the receipt as a model turn.
+fn mcp_call(api: Api, session: usize, turn: usize) -> Value {
+    let echo = tool::arguments(session, turn);
+    let args = if api == Api::Antigravity {
+        json!({"ServerName":tool::SERVER, "ToolName":tool::NAME, "Arguments":echo})
+    } else {
+        echo
+    };
+    json!({"id": tool::call_id(session, turn), "name": api.mcp_name(), "args": args})
+}
+
+fn mcp_returned(api: Api, session: usize, turn: usize, call: &Value, result: &Value) -> bool {
+    let Some([part]) = call["parts"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    if part["functionCall"] != mcp_call(api, session, turn)
+        || part
+            .get("thoughtSignature")
+            .is_some_and(|value| !value.is_string())
+        || !part.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|k| matches!(k.as_str(), "functionCall" | "thoughtSignature"))
+        })
+    {
+        return false;
+    }
+    let receipt = tool::result(session, turn);
+    let (role, output) = if api == Api::Antigravity {
+        ("model", receipt)
+    } else {
+        (
+            "user",
+            format!("<untrusted_context>\n{receipt}\n</untrusted_context>"),
+        )
+    };
+    result["role"] == role
+        && result["parts"]
+            == json!([{"functionResponse":{
+                "id":tool::call_id(session,turn), "name":api.mcp_name(), "response":{"output":output}
+            }}])
+}
+
 pub(super) fn identify(body: &Value, config: Config) -> Option<(usize, usize, bool)> {
-    if config.scenario.uses_tool() {
+    if config.scenario == Scenario::Tool {
         return None;
     }
+    let mcp = config.scenario == Scenario::Mcp;
+    if mcp
+        && !body["tools"].as_array()?.iter().any(|t| {
+            t["functionDeclarations"]
+                .as_array()
+                .is_some_and(|decls| decls.iter().any(|f| f["name"] == config.api.mcp_name()))
+        })
+    {
+        return None;
+    }
+    if mcp
+        && config.api == Api::Antigravity
+        && !body["systemInstruction"]["parts"]
+            .as_array()?
+            .iter()
+            .any(|s| {
+                s["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("\n# bench\nLazy:\nbench_echo\n"))
+            })
+    {
+        return None;
+    }
+    let mut returned = false;
     let mut session = None;
     let mut prompts = 0;
     let mut replies = 0;
     let mut restart_at = 0;
-    for message in body["contents"].as_array()? {
+    let mut messages = body["contents"].as_array()?.iter();
+    while let Some(message) = messages.next() {
         match message["role"].as_str()? {
             "user" => {
                 let value = if config.api == Api::Antigravity {
@@ -123,9 +192,18 @@ pub(super) fn identify(body: &Value, config: Config) -> Option<(usize, usize, bo
                 prompts += 1;
             }
             "model" => {
-                if prompts != replies + 1
-                    || single(message)? != text(session?, prompts, config.reply_bytes)
-                {
+                if prompts != replies + 1 {
+                    return None;
+                }
+                if mcp && !returned {
+                    if !mcp_returned(config.api, session?, prompts, message, messages.next()?) {
+                        return None;
+                    }
+                    returned = true;
+                    continue;
+                }
+                returned = false;
+                if single(message)? != text(session?, prompts, config.reply_bytes) {
                     return None;
                 }
                 replies += 1;
@@ -133,7 +211,7 @@ pub(super) fn identify(body: &Value, config: Config) -> Option<(usize, usize, bo
             _ => return None,
         }
     }
-    (prompts == replies + 1).then_some((session?, prompts, false))
+    (prompts == replies + 1).then_some((session?, prompts, returned))
 }
 
 pub(super) fn stream(
@@ -141,8 +219,16 @@ pub(super) fn stream(
     session: usize,
     turn: usize,
     config: Config,
-    _call: bool,
+    call: bool,
 ) -> String {
+    if call {
+        let reply = json!({
+            "candidates":[{"content":{"role":"model","parts":[{"functionCall":mcp_call(config.api,session,turn)}]},"index":0,"finishReason":"STOP"}],
+            "modelVersion":model, "responseId":format!("replay-{session}-{turn}-call"),
+            "usageMetadata":{"promptTokenCount":200,"candidatesTokenCount":5,"totalTokenCount":205}
+        });
+        return format!("data: {reply}\n\n");
+    }
     let mut data = String::new();
     let answer = if turn == 0 {
         format!("Benchmark {session}")
@@ -168,6 +254,82 @@ pub(super) fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_checks_each_agents_catalog_transcript_and_receipt() {
+        for api in [Api::Gemini, Api::Antigravity] {
+            let config = Config {
+                api,
+                scenario: Scenario::Mcp,
+                turns: 2,
+                ..Config::default()
+            };
+            let prompt = |turn| {
+                let text = input(2, turn, 0);
+                if api == Api::Gemini {
+                    return text;
+                }
+                format!(
+                    "<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-17T00:00:00Z.\n</ADDITIONAL_METADATA>"
+                )
+            };
+            let mut body = json!({
+                "tools":[{"functionDeclarations":[{"name":api.mcp_name()}]}],
+                "systemInstruction":{"parts":[{"text":"<mcp_servers>\n# bench\nLazy:\nbench_echo\n</mcp_servers>"}]},
+                "contents":[{"role":"user","parts":[{"text":prompt(1)}]}],
+            });
+            assert_eq!(identify(&body, config), Some((2, 1, false)));
+            let sse = stream(api.model(), 2, 1, config, true);
+            let value: Value = serde_json::from_str(sse.strip_prefix("data: ").unwrap()).unwrap();
+            let call = &value["candidates"][0]["content"];
+            let (role, output) = match api {
+                Api::Gemini => (
+                    "user",
+                    "<untrusted_context>\nbench-receipt-0002-0001\n</untrusted_context>",
+                ),
+                _ => ("model", "bench-receipt-0002-0001"),
+            };
+            let function = &call["parts"][0]["functionCall"];
+            assert_eq!(function["id"], "call_2_1");
+            assert_eq!(function["name"], api.mcp_name());
+            if api == Api::Antigravity {
+                assert_eq!(
+                    function["args"],
+                    json!({"Arguments":{"session":2,"turn":1},"ServerName":"bench","ToolName":"bench_echo"})
+                );
+            } else {
+                assert_eq!(function["args"], tool::arguments(2, 1));
+            }
+            let result = json!({"role":role,"parts":[{"functionResponse":{"id":"call_2_1","name":api.mcp_name(),"response":{"output":output}}}]});
+            body["contents"]
+                .as_array_mut()
+                .unwrap()
+                .extend([call.clone(), result]);
+            assert_eq!(identify(&body, config), Some((2, 1, true)));
+            body["contents"].as_array_mut().unwrap().extend([
+                json!({"role":"model","parts":[{"text":text(2,1,0)}]}),
+                json!({"role":"user","parts":[{"text":prompt(2)}]}),
+            ]);
+            assert_eq!(identify(&body, config), Some((2, 2, false)));
+            for path in [
+                "/tools/0/functionDeclarations/0/name",
+                "/contents/1/parts/0/functionCall/id",
+                "/contents/1/parts/0/functionCall/args",
+                "/contents/2/role",
+                "/contents/2/parts/0/functionResponse/name",
+                "/contents/2/parts/0/functionResponse/response/output",
+                "/contents/3/parts/0/text",
+            ] {
+                let mut broken = body.clone();
+                *broken.pointer_mut(path).unwrap() = json!("wrong");
+                assert_eq!(identify(&broken, config), None, "{path}");
+            }
+            if api == Api::Antigravity {
+                body["systemInstruction"] = Value::Null;
+                assert_eq!(identify(&body, config), None);
+            }
+        }
+    }
 
     #[test]
     fn full_gemini_transcript_required() {
