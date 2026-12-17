@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createInterface } from "node:readline"
-import type { Harness, Session, SessionOptions } from "@lil-tech/harness-kit/core"
+import type { Harness, Session, SessionOptions } from "@lil-tech/harness-kit"
 
 type Input = { id: string; text: string; interrupt: boolean }
 type Command = { seq: number } & (

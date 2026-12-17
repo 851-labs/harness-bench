@@ -21,15 +21,6 @@ try {
       dir,
     ),
   )
-  for (const entry of ["core", "codex", "claude-code"]) {
-    for (const ext of ["js", "d.ts"]) {
-      const path = `dist/${entry}/index.${ext}`
-      assert(
-        archive.files.some((file) => file.path === path),
-        `Missing ${path}`,
-      )
-    }
-  }
   writeFileSync(join(dir, "package.json"), '{"private":true,"type":"module"}')
   npm(
     dir,
@@ -42,14 +33,21 @@ try {
   )
   const { packages } = JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8"))
   assert.deepEqual(Object.keys(packages).sort(), ["", "node_modules/@lil-tech/harness-kit"])
+  const manifest = join(dir, "node_modules/@lil-tech/harness-kit/package.json")
+  const { exports } = JSON.parse(readFileSync(manifest, "utf8"))
+  assert.deepEqual(Object.keys(exports).sort(), [".", "./claude-code", "./codex"])
+  const files = new Set(archive.files.map((file) => `./${file.path}`))
+  for (const entry of Object.values(exports)) {
+    assert(files.has(entry.types), `Missing ${entry.types}`)
+    assert(files.has(entry.import), `Missing ${entry.import}`)
+  }
 
   writeFileSync(
     join(dir, "check.ts"),
     `
-      import { HarnessError } from "@lil-tech/harness-kit"
-      import { HarnessError as CoreError, type Harness } from "@lil-tech/harness-kit/core"
+      import { HarnessError, type Harness } from "@lil-tech/harness-kit"
       import { createCodex } from "@lil-tech/harness-kit/codex"
-      if (HarnessError !== CoreError) throw new Error("Core entry points disagree")
+      if (typeof HarnessError !== "function") throw new Error("Missing HarnessError")
       const client: Harness<"codex"> = createCodex({ env: {} })
       await client.close()
     `,

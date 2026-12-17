@@ -1,4 +1,4 @@
-import type { Agent, Harness, SessionRef, TurnResult } from "@lil-tech/harness-kit/core"
+import type { Agent, Harness, SessionRef, TurnResult } from "@lil-tech/harness-kit"
 import { createCodex } from "@lil-tech/harness-kit/codex"
 import { createClaudeCode } from "@lil-tech/harness-kit/claude-code"
 

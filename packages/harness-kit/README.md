@@ -20,7 +20,7 @@ npm install --save-dev @types/node
 
 | Import | Use |
 | --- | --- |
-| `@lil-tech/harness-kit/core` | Shared types and `HarnessError`. Also exported at the package root |
+| `@lil-tech/harness-kit` | Shared types and `HarnessError` |
 | `@lil-tech/harness-kit/codex` | `createCodex()` starts one app-server on demand and shares it across threads |
 | `@lil-tech/harness-kit/claude-code` | `createClaudeCode()` runs a streaming SDK query per session |
 
@@ -29,8 +29,8 @@ npm install --save-dev @types/node
 Application calls use the CLI's configured account and can incur charges.
 
 ```ts
+import type { SessionOptions } from "@lil-tech/harness-kit"
 import { createCodex } from "@lil-tech/harness-kit/codex"
-import type { SessionOptions } from "@lil-tech/harness-kit/core"
 
 const harness = createCodex()
 const options: SessionOptions = { cwd: process.cwd() }

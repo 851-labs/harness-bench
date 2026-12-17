@@ -33,7 +33,7 @@ try {
 }
 ```
 
-Use `createClaudeCode()` from `@lil-tech/harness-kit/claude-code` for the same flow with Claude Code. Import shared types from `@lil-tech/harness-kit/core`. See [session reuse, permissions and cancellation](docs/adapters.md).
+Use `createClaudeCode()` from `@lil-tech/harness-kit/claude-code` for the same flow with Claude Code. Import shared types and `HarnessError` from `@lil-tech/harness-kit`. See [session reuse, permissions and cancellation](docs/adapters.md).
 
 ## Benchmark the adapters
 

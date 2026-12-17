@@ -4,11 +4,11 @@ Use the same application code for a Codex thread or a Claude Code conversation. 
 
 | Import path | API | External runtime dependencies |
 | --- | --- | --- |
-| [`@lil-tech/harness-kit/core`](../packages/harness-kit/src/core/index.ts) | Types and `HarnessError` | None |
+| [`@lil-tech/harness-kit`](../packages/harness-kit/src/core/index.ts) | Shared types and `HarnessError` | None |
 | [`@lil-tech/harness-kit/codex`](../packages/harness-kit/src/codex/index.ts) | `createCodex(options?)` | None |
 | [`@lil-tech/harness-kit/claude-code`](../packages/harness-kit/src/claude-code/index.ts) | `createClaudeCode(options?)` | [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript) |
 
-Install `@lil-tech/harness-kit` once. All three paths are ESM exports of that package. The package root also exposes the core API. Use Node.js 22.14+ and install the native `codex` or `claude` executable on PATH, or supply `executable` explicitly.
+Install `@lil-tech/harness-kit` once. Import shared types from the package root and each adapter from its own ESM subpath. Use Node.js 22.14+ and install the native `codex` or `claude` executable on PATH, or supply `executable` explicitly.
 
 ```sh
 npm install @lil-tech/harness-kit
@@ -85,7 +85,7 @@ An open failure rejects with a `HarnessError`. A turn resolves once to `complete
 The callback runs only when the native CLI asks. Keep the CLI's own sandbox, tool list and workspace policy configured for the application. An omitted, rejected or invalid callback denies the request. A pending UI should dismiss when its signal aborts.
 
 ```ts
-import type { SessionOptions } from "@lil-tech/harness-kit/core"
+import type { SessionOptions } from "@lil-tech/harness-kit"
 
 const options: SessionOptions = {
   cwd: process.cwd(),
