@@ -11,12 +11,14 @@ use serde::{Deserialize, Serialize};
 use super::{Summary, load};
 use crate::{
     harness::Harness,
-    plan::{Plan, Scenario, Suite},
+    plan::{Driver, Plan, Scenario, Suite},
     policy::Strategy,
 };
 
 #[derive(Deserialize)]
 struct Manifest {
+    #[serde(default)]
+    driver: Driver,
     schema_version: u32,
     started_unix_ms: u64,
     harness_bench: String,
@@ -166,7 +168,14 @@ fn validate(summary: &Summary, directory: &Path) -> Result<()> {
 fn prepare(directory: &Path) -> Result<Run> {
     let mut summary = load(directory)?;
     let manifest: Manifest = serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)
-        .context("expected a v0.5 run manifest")?;
+        .context("expected a harness-bench run manifest")?;
+    ensure!(
+        manifest.driver.is_rust()
+            && manifest.plans.iter().all(|plan| plan.driver.is_rust())
+            && summary.node.is_none()
+            && summary.strategies.iter().all(|row| row.node.is_none()),
+        "site exports currently support only the Rust driver. Use report for TypeScript runs"
+    );
     let harness = manifest.harness;
     let engine = harness.api().engine();
     ensure!(

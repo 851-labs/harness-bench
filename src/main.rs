@@ -5,6 +5,7 @@ mod harness;
 mod idle;
 mod memory;
 mod mock_mcp;
+mod node;
 mod plan;
 mod policy;
 mod report;
@@ -58,7 +59,7 @@ async fn run(args: Run) -> Result<()> {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "harness":plans[0].harness, "trials":total, "scheduled_idle_ms": waits, "plans":plans
+                "harness":plans[0].harness, "driver":plans[0].driver, "trials":total, "scheduled_idle_ms": waits, "plans":plans
             }))?
         );
         return Ok(());
@@ -80,7 +81,11 @@ async fn run(args: Run) -> Result<()> {
     }
     let version = environment::version(plans[0].harness, &binary).await?;
     let mut output = report::Output::new(output, plans, started, &version)?;
-    eprintln!("{version} · local Rust replay · {} case(s)", plans.len());
+    eprintln!(
+        "{version} · {} driver · local Rust replay · {} case(s)",
+        plans[0].driver.name(),
+        plans.len()
+    );
     let mut done = 0;
     for plan in plans {
         eprintln!("Case {} · {}", plan.case_id, plan.label());

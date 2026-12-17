@@ -8,3 +8,8 @@
 /site/dist/
 /site/.tanstack/
 /site/.wrangler/
+/node_modules/
+/packages/*/node_modules/
+/packages/*/dist/
+/bench/dist/
+*.tsbuildinfo

@@ -17,6 +17,10 @@ use crate::{
 
 #[derive(Debug, Serialize)]
 pub struct Stream {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adapter_first_text_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adapter_complete_ms: Option<f64>,
     pub bytes: usize,
     pub deltas: usize,
     pub duration_ms: f64,
@@ -26,6 +30,8 @@ pub struct Stream {
 impl From<&Reply> for Stream {
     fn from(reply: &Reply) -> Self {
         Self {
+            adapter_first_text_ms: reply.adapter_ms.map(|t| t.0),
+            adapter_complete_ms: reply.adapter_ms.map(|t| t.1),
             bytes: reply.text.len(),
             deltas: reply.deltas,
             duration_ms: ms(reply.last_at.duration_since(reply.first_at)),

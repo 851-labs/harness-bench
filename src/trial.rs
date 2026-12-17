@@ -12,12 +12,14 @@ use tokio::time::timeout;
 
 use crate::environment::TrialEnv;
 use crate::idle::{Idle, Point};
-use crate::plan::{Plan, Scenario, Suite};
+use crate::plan::{Plan, Suite};
 use crate::policy::{Release, Strategy};
 use crate::workload::{self, Probe, Stream};
 
 #[derive(Debug, Serialize)]
 pub struct Sample {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_bytes: Option<u64>,
     pub stream: Stream,
     pub case_id: usize,
     pub repeat: usize,
@@ -44,6 +46,8 @@ pub struct Sample {
 
 #[derive(Serialize)]
 pub struct Trial {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::node::Stats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fault: Option<Probe>,
     pub case_id: usize,
@@ -98,14 +102,15 @@ impl Runner<'_> {
         let client = match self.servers.entry(slot) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let client = Client::launch(
-                    self.plan.harness,
-                    self.env.command(self.binary),
-                    cwd,
-                    session,
-                    self.threads[session - 1].as_deref(),
-                )
-                .await?;
+                let client = self
+                    .env
+                    .launch(
+                        self.binary,
+                        cwd,
+                        session,
+                        self.threads[session - 1].as_deref(),
+                    )
+                    .await?;
                 server_start_ms = Some(ms(started.elapsed()));
                 entry.insert(client)
             }
@@ -177,6 +182,7 @@ impl Runner<'_> {
         // Memory sampling is outside both the response time and release time.
         let servers = self.servers.len();
         let server_bytes = footprint(&self.servers);
+        let node_bytes = self.env.node_bytes();
         let before_release = Instant::now();
         match release {
             Release::Stop => {
@@ -207,6 +213,7 @@ impl Runner<'_> {
         };
 
         Ok(Sample {
+            node_bytes,
             stream: Stream::from(&reply),
             case_id: self.plan.case_id,
             loaded_threads: self.loaded.len(),
@@ -309,12 +316,7 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
         return crate::concurrency::run(plan, repeat, strategy, binary).await;
     }
     let replay = Replay::configured(plan.replay()).context("starting local replay server")?;
-    let env = TrialEnv::new(
-        &replay.base_url(),
-        plan.workspaces,
-        plan.harness,
-        plan.scenario == Scenario::Mcp,
-    )?;
+    let env = TrialEnv::for_plan(&replay.base_url(), plan, binary).await?;
     let mut runner = Runner {
         env,
         fault: None,
@@ -360,8 +362,10 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
         .await
         .context("harness shutdown timed out")??;
     let shutdown_ms = ms(start.elapsed());
+    let node = runner.env.stop_host(plan).await?;
     let stats = replay.finish().context("validating replay")?;
     Ok(Trial {
+        node,
         fault: runner.fault,
         parallel: None,
         case_id: plan.case_id,

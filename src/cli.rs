@@ -4,7 +4,7 @@ use std::num::NonZeroU16;
 use std::path::PathBuf;
 
 use crate::harness::Harness;
-use crate::plan::{History, Plan, Scenario, Suite};
+use crate::plan::{Driver, History, Plan, Scenario, Suite};
 use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 
@@ -33,6 +33,9 @@ const RUN_HELP: &str = r#"Run a harness against deterministic local responses.
 
   --suite NAME        lifecycle (default), idle, concurrency or workloads
   --harness NAME      codex (default), claude or opencode
+  --driver NAME       rust (default), typescript, or typescript-cli (Claude only)
+                      For TS run npm ci && npm run build first. Codex uses
+                      app-server. Claude uses the SDK or the direct CLI control.
   --sessions LIST     Conversations per case (default 4)
   --workspaces N      Working directories in rotation (default min(2, sessions))
   --turns N           Prompts per conversation (default 3)
@@ -81,6 +84,8 @@ Replay controls for all suites
 Claude Code supports per-turn and per-session, keep-alive and shutdown-after-idle,
 per-session concurrency without crash, and text, stream, long-context and mcp.
 OpenCode v2 supports all strategies and scenarios except tool and disconnect.
+TypeScript supports lifecycle, idle, steady, head-of-line, cancel, text, stream,
+long-context and mcp, subject to each agent's capabilities.
 Lists use commas. Use --dry-run to check the number of trials and idle time."#;
 
 #[derive(Debug)]
@@ -203,6 +208,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
     let (mut widths, mut scenarios, mut first_token_ms, mut straggler_ms) = (None, None, None, 250);
     let mut strategies = Vec::new();
     let mut harness = Harness::Codex;
+    let mut driver = Driver::Rust;
     let mut path: Option<(&str, PathBuf)> = None;
     let mut output = None;
     let mut seen = BTreeSet::new();
@@ -247,6 +253,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
         let number = || count(text()?, flag);
         match flag {
             "--harness" => harness = choice(text()?, flag)?,
+            "--driver" => driver = choice(text()?, flag)?,
             "--suite" => suite = choice(text()?, flag)?,
             "--sessions" => sessions = Some(list(text()?, |s| Ok(usize::from(count(s, flag)?)))?),
             "--workspaces" => workspaces = Some(usize::from(number()?)),
@@ -358,7 +365,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
         for &concurrency in widths.as_deref().unwrap_or(&[default_width]) {
             let defaults: &[Scenario] =
                 if suite == Suite::Workloads || (suite == Suite::Concurrency && concurrency > 1) {
-                    harness.scenarios(suite)
+                    driver.scenarios(harness, suite)
                 } else {
                     &[Scenario::Steady]
                 };
@@ -372,6 +379,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
                 for &history in selected {
                     for &idle_ms in &gaps {
                         let plan = Plan {
+                            driver,
                             harness,
                             case_id: plans.len() + 1,
                             suite,

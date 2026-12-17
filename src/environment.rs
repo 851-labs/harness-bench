@@ -10,8 +10,10 @@ use anyhow::{Context, Result, ensure};
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use crate::harness::Harness;
+use crate::harness::{Client, Harness};
+use crate::plan::{Plan, Scenario};
 use crate::scratch::Scratch;
+use crate::{memory, node};
 use serde_json::json;
 
 pub const PROVIDER: &str = "harness_bench";
@@ -19,6 +21,7 @@ pub const OPEN_CODE_MODEL: &str = "harness-bench/bench";
 const REPLAY_KEY: &str = "replay-only";
 
 pub struct TrialEnv {
+    host: Option<node::Host>,
     home: Scratch,
     harness: Harness,
     url: String,
@@ -27,6 +30,51 @@ pub struct TrialEnv {
 }
 
 impl TrialEnv {
+    pub async fn for_plan(base_url: &str, plan: &Plan, binary: &Path) -> Result<Self> {
+        let mut env = Self::new(
+            base_url,
+            plan.workspaces,
+            plan.harness,
+            plan.scenario == Scenario::Mcp,
+        )?;
+        if !plan.driver.is_rust() {
+            env.host = Some(
+                timeout(plan.timeout(), node::Host::start(plan, env.command(binary)))
+                    .await
+                    .context("TypeScript driver startup timed out")??,
+            );
+        }
+        Ok(env)
+    }
+
+    pub async fn launch(
+        &self,
+        binary: &Path,
+        cwd: &Path,
+        session: usize,
+        existing: Option<&str>,
+    ) -> Result<Client> {
+        if let Some(host) = &self.host {
+            return Ok(Client::Node(host.launch(cwd, existing).await?));
+        }
+        Client::launch(self.harness, self.command(binary), cwd, session, existing).await
+    }
+
+    pub fn node_bytes(&self) -> Option<u64> {
+        self.host.as_ref().and_then(|h| memory::bytes(h.stats.pid))
+    }
+
+    pub async fn stop_host(&mut self, plan: &Plan) -> Result<Option<node::Stats>> {
+        match self.host.take() {
+            Some(host) => Ok(Some(
+                timeout(plan.timeout(), host.stop())
+                    .await
+                    .context("TypeScript driver shutdown timed out")??,
+            )),
+            None => Ok(None),
+        }
+    }
+
     pub fn new(base_url: &str, workspaces: usize, harness: Harness, mcp: bool) -> Result<Self> {
         let home = Scratch::new().context("creating temporary trial home")?;
         if harness == Harness::Codex {
@@ -69,6 +117,7 @@ enabled = false
             })
             .collect::<std::io::Result<_>>()?;
         let env = Self {
+            host: None,
             home,
             workspaces,
             harness,

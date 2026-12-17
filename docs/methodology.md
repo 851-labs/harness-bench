@@ -14,6 +14,36 @@ All four suites use the same transports and local replay engines. Each worker in
 
 The runner excludes itself, the replay thread and MCP helpers. If it cannot identify the OpenCode client's private server unambiguously, it reports a missing measurement. Use native binaries to avoid measuring launcher scripts.
 
+## TypeScript drivers
+
+The default `--driver rust` talks directly to each CLI. The optional [TypeScript adapters](adapters.md) use the same Rust plans, temporary homes, loopback server, expected transcripts, timers and result checks. Build the workspaces with `npm ci && npm run build` in the checkout used to build the Rust binary.
+
+| Driver | Codex | Claude Code |
+| --- | --- | --- |
+| `rust` | Native app-server client | Native stream-json client |
+| `typescript` | Public Codex package | Public Claude Code package using the Agent SDK |
+| `typescript-cli` | Unavailable | Benchmark-only stream-json control in Node |
+
+TypeScript supports the agent's lifecycle and idle strategies, steady load, head-of-line blocking, cancellation, text, streaming, long context and MCP. The crash, dynamic tool, provider-error and disconnect probes use native clients. OpenCode has a Rust driver only. Check the resolved plan with `--dry-run`. Site exports keep the native baseline separate.
+
+Rust launches one [Node host](../bench/src/host.ts) per trial. It stays up through CLI restarts. A worker in the host owns one adapter instance. Codex can multiplex threads within that instance, while each Claude conversation uses a separate process. The [bridge](../src/node.rs) routes simultaneous commands by ID, checks the worker, session and turn, and passes streamed text and tool receipts back through Rust validation. The direct Claude control uses the same fixture and host as the SDK adapter.
+
+| Measurement | Boundary |
+| --- | --- |
+| `first_text_ms`, `turn_complete_ms` | Rust prompt or wave start until Rust receives the first text or terminal frame. Includes bridge traffic and any setup inside that interval |
+| `stream.adapter_first_text_ms`, `stream.adapter_complete_ms` | Inside Node, from `session.prompt()` until the host observes text or completes event and result handling. Excludes opening the session |
+| `trials.jsonl` → `node.startup_ms`, `node.shutdown_ms` | Host spawn through module imports and handshake, and final host exit after all CLI workers close. Both are outside prompt and service times |
+| `node.ping_ms` | Median of five empty request round trips before the trial. This is a control for IPC overhead, with a much smaller payload than a real prompt |
+| `node_bytes` | Host memory sampled once per completed turn or concurrent wave. CLI measurements keep their original scope |
+
+`harness-bench report DIRECTORY` shows a second table for Node. Its memory column summarizes each trial's largest sampled host footprint. The Node table pools initial and follow-up turns for the adapter's internal text and completion metrics. Compare like-for-like measurements. Differences between drivers can include scheduling, buffering, wire protocols, SDK options and process setup. Subtracting a ping from the end-to-end time would not isolate the cost of an SDK.
+
+### Matched lifecycle runs
+
+Run `npm run bench:adapters -- results/comparison` in a clean checkout after `npm ci`. Choose a new directory. The [script](../scripts/compare.mjs) uses the release binary and rotates both driver order and strategy order across six rounds. Each trial has four sessions in two workspaces, three turns per session and no replay delay. The script checks versions, retains each individual run and writes `comparison.json` once all 72 trials succeed.
+
+The table reports the median across six trial values. A trial contributes the median initial time from four turns, the median follow-up from eight turns, the mean service time per turn and each process group's maximum sampled footprint. Boot and ping measure the separate Node host. Small differences on a single host can reflect ordinary run-to-run variation.
+
 ## Execution
 
 The lifecycle suite measures how process placement and thread retention affect a sequence of short conversations. See [idle](idle.md), [concurrency](concurrency.md) and [workloads](workloads.md) for the other suites.

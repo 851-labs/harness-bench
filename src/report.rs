@@ -48,6 +48,8 @@ impl Latencies {
 #[derive(Debug, Serialize, Deserialize)]
 struct Summary {
     schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node: Option<crate::node::Versions>,
     #[serde(default)]
     harness: Harness,
     #[serde(default)]
@@ -56,6 +58,16 @@ struct Summary {
     #[serde(default)]
     plans: Vec<Plan>,
     strategies: Vec<Row>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct NodeRow {
+    startup: Latencies,
+    ping: Latencies,
+    shutdown: Latencies,
+    adapter_first_text: Latencies,
+    adapter_complete: Latencies,
+    median_max_sampled_mib: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -140,6 +152,8 @@ fn median_of(iter: impl Iterator<Item = Option<f64>>) -> Option<f64> {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Row {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node: Option<NodeRow>,
     #[serde(default)]
     case_id: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,6 +220,25 @@ impl Row {
             policy_triggers: gaps().filter(|g| g.triggered).count(),
         });
         Self {
+            node: runs[0].node.as_ref().map(|_| {
+                let hosts = || runs.iter().filter_map(|r| r.node.as_ref());
+                NodeRow {
+                    startup: Latencies::from(hosts().map(|h| h.startup_ms)),
+                    ping: Latencies::from(hosts().map(|h| h.ping_ms)),
+                    shutdown: Latencies::from(hosts().map(|h| h.shutdown_ms)),
+                    adapter_first_text: Latencies::from(
+                        samples().filter_map(|s| s.stream.adapter_first_text_ms),
+                    ),
+                    adapter_complete: Latencies::from(
+                        samples().filter_map(|s| s.stream.adapter_complete_ms),
+                    ),
+                    median_max_sampled_mib: memory(|r| {
+                        r.samples
+                            .iter()
+                            .try_fold(0, |max, s| Some(max.max(s.node_bytes?)))
+                    }),
+                }
+            }),
             case_id: runs[0].case_id,
             idle,
             parallel: ParallelRow::aggregate(&runs),
@@ -400,7 +433,7 @@ fn show(summary: &Summary) {
         .is_some_and(|s| s.workload.is_some())
     {
         println!(
-            "\nTimes are median ms. Stream spans first to last delta. Tool is reported by Codex."
+            "\nTimes are median ms. Stream spans first to last delta. Tool spans tool start to finish."
         );
         println!("Detect and Recover cover the fault probe. Calls and HTTP requests are totals.");
     } else if summary
@@ -428,6 +461,37 @@ fn show(summary: &Summary) {
         summary.harness.memory_scope(),
         summary.memory_kind
     );
+    if let Some(node) = &summary.node {
+        let sdk = node
+            .sdk_version
+            .as_ref()
+            .map(|v| format!(" · Claude Agent SDK {v}"))
+            .unwrap_or_default();
+        println!(
+            "\nNode {} · kit {}{sdk} · median ms and separate Node memory",
+            node.version, node.adapter_version
+        );
+        println!(
+            "{:>4}  {:<21} {:>8} {:>8} {:>9} {:>9} {:>9} {:>9}",
+            "Case", "Strategy", "Startup", "Ping", "Shutdown", "Text", "Complete", "Max MiB"
+        );
+        for row in &summary.strategies {
+            if let Some(n) = &row.node {
+                println!(
+                    "{:>4}  {:<21} {:>8} {:>8.3} {:>9} {:>9} {:>9} {:>9}",
+                    row.case_id,
+                    row.strategy.name(),
+                    cell(n.startup.median_ms),
+                    n.ping.median_ms.unwrap_or_default(),
+                    cell(n.shutdown.median_ms),
+                    cell(n.adapter_first_text.median_ms),
+                    cell(n.adapter_complete.median_ms),
+                    cell(n.median_max_sampled_mib)
+                );
+            }
+        }
+        println!("Text and Complete start at prompt() inside Node, across all sampled turns.");
+    }
 }
 
 fn load(directory: &Path) -> Result<Summary> {
@@ -468,6 +532,7 @@ impl Output {
             .with_context(|| format!("creating {}. Use a new output directory", path.display()))?;
         let harness = plans[0].harness;
         let mut manifest = json!({
+            "driver": plans[0].driver,
             "schema_version": SCHEMA,
             "started_unix_ms": start,
             "harness_bench": env!("CARGO_PKG_VERSION"),
@@ -499,6 +564,7 @@ impl Output {
                 None
             },
             summary: Summary {
+                node: None,
                 schema_version: SCHEMA,
                 harness,
                 harness_version: version.to_owned(),
@@ -513,6 +579,20 @@ impl Output {
     }
 
     pub fn record(&mut self, trial: &Trial) -> Result<()> {
+        if let Some(stats) = &trial.node {
+            if let Some(versions) = &self.summary.node {
+                ensure!(
+                    versions == &stats.versions,
+                    "TypeScript runtime changed during run"
+                );
+            } else {
+                self.summary.node = Some(stats.versions.clone());
+                let path = self.path.join("manifest.json");
+                let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+                manifest["node"] = json!(stats.versions);
+                fs::write(path, serde_json::to_vec_pretty(&manifest)?)?;
+            }
+        }
         if let (Some(writer), Some(gap)) = (&mut self.idle, &trial.idle) {
             for point in &gap.points {
                 serde_json::to_writer(

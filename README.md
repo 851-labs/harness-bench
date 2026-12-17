@@ -1,12 +1,50 @@
 # lil-harness-kit
 
-[View benchmarks](https://harness-kit.lil.tech/) · [Methodology](docs/methodology.md) · [Publish results](docs/publishing.md)
+[TypeScript API](docs/adapters.md) · [View benchmarks](https://harness-kit.lil.tech/) · [Methodology](docs/methodology.md) · [Publish results](docs/publishing.md)
 
-This Rust workspace includes clients for **Codex, Claude Code and OpenCode**, a local replay server and the `harness-bench` CLI. Use the CLI to compare time and memory use as you start processes, reuse sessions, handle concurrent prompts and recover from failures. The server checks the entire conversation and streams deterministic replies. No model account, API key, external server or JavaScript runtime is required by the benchmark.
+Run **Codex and Claude Code** from a TypeScript app with one session API. Use the Rust `harness-bench` CLI to measure those adapters and the native clients for Codex, Claude Code and OpenCode. Local replay checks the conversation history and streams deterministic replies without a model account or API key.
+
+## Use an adapter
+
+The v0.6 packages are private npm workspaces in this checkout. Use Node.js 22.14+ and run `npm ci && npm run build` at the repository root. Install the CLI you want to use. **Application calls use the CLI's own account and can incur charges.** For local replay, skip to [benchmark the adapters](#benchmark-the-adapters).
+
+```ts
+import { createCodex } from "@lil-harness-kit/codex"
+
+const harness = createCodex()
+try {
+  const session = await harness.start({ cwd: process.cwd() })
+  const turn = session.prompt("Explain the entry point")
+  for await (const event of turn.events) {
+    if (event.type === "text.delta") process.stdout.write(event.text)
+  }
+  const result = await turn.result
+  if (result.status === "failed") console.error(result.error.message)
+} finally {
+  await harness.close()
+}
+```
+
+Use `createClaudeCode()` from `@lil-harness-kit/claude-code` for the same flow through the official Claude Agent SDK. The [core](packages/core/src/index.ts) has no runtime dependencies. The Codex adapter talks directly to app-server and depends only on core. See [session reuse, permissions and cancellation](docs/adapters.md).
+
+## Benchmark the adapters
+
+With the packages built, install Rust 1.88+ and the native CLIs. The existing Rust runner controls both TypeScript drivers. Run these commands from the checkout.
+
+```sh
+cargo run --locked --release -- run --harness codex --driver typescript --strategy shared
+cargo run --locked --release -- run --harness claude --driver typescript
+cargo run --locked --release -- run --harness claude --driver typescript-cli
+
+# Six interleaved rounds for Codex and Claude Code, including native controls.
+npm run bench:adapters -- results/comparison
+```
+
+`typescript-cli` is a private direct Claude CLI control for measuring the SDK. See [driver comparisons](docs/methodology.md#typescript-drivers) for supported cases, clocks and memory accounting.
 
 ## Quick start
 
-Build v0.5 with Rust 1.88+ and Cargo. Install the native executable for the harness you want to measure. The published baseline used Apple Silicon macOS with Codex 0.178.0, Claude Code 2.1.348 and OpenCode 2.5.1.
+The default Rust driver needs Rust 1.88+, Cargo and the selected native executable. It runs independently of Node and npm. The published baseline used Apple Silicon macOS with Codex 0.178.0, Claude Code 2.1.348 and OpenCode 2.5.1.
 
 ```sh
 cargo install --locked --path .
@@ -18,7 +56,7 @@ harness-bench report results/claude
 
 To run from the checkout, use `cargo run --locked --release -- run`. The defaults are Codex and the lifecycle suite. Supply a binary outside PATH with `--codex PATH`, `--claude PATH` or `--opencode PATH` alongside its matching `--harness`. Use `--dry-run` to inspect the plan without launching a CLI.
 
-## Harness support
+## Native harness support
 
 | CLI | Transport | Lifecycle | Idle | Concurrency | Workloads |
 | --- | --- | --- | --- | --- | --- |
@@ -94,16 +132,21 @@ npm run build
 npm run preview
 ```
 
-The [site](site/) uses TanStack Start to render static pages from one [aggregate JSON file](site/benchmarks.json). Only the site needs Node.js. Push the reviewed export to `main` to publish it via Cloudflare Workers Builds. See [publishing](docs/publishing.md) for the collection script, validation checks and deployment settings.
+The [site](site/) uses TanStack Start to render static pages from one [aggregate JSON file](site/benchmarks.json). Exports currently accept native Rust runs only. Keep TypeScript comparisons local with `harness-bench report`. Push the reviewed export to `main` to publish it via Cloudflare Workers Builds. See [publishing](docs/publishing.md) for the collection script, validation checks and deployment settings.
 
 ## Development
 
 ```sh
+npm ci
+npm test
+npm run format:check
+npm run test:live  # Node, Codex and Claude Code with loopback replay
+
 cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
-# Include live tests with all three native CLIs on PATH. Crash tests kill benchmark workers.
-cargo test --workspace --locked -- --include-ignored
+# All live tests need built TS packages and all three CLIs on PATH.
+cargo test --workspace --locked -- --include-ignored --test-threads=1
 cargo tree --workspace --locked --depth 1
 ```
 

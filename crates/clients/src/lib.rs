@@ -3,7 +3,7 @@
 pub mod claude;
 pub mod codex;
 pub mod opencode;
-mod stdio;
+pub mod stdio;
 
 use std::time::Instant;
 
@@ -14,6 +14,7 @@ pub struct Reply {
     pub last_at: Instant,
     pub deltas: usize,
     pub tool_ms: Option<f64>,
+    pub adapter_ms: Option<(f64, f64)>,
     pub completed_at: Instant,
 }
 

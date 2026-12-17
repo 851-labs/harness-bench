@@ -10,6 +10,39 @@ use crate::policy::Strategy;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum Driver {
+    #[default]
+    Rust,
+    Typescript,
+    TypescriptCli,
+}
+
+impl Driver {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Typescript => "typescript",
+            Self::TypescriptCli => "typescript-cli",
+        }
+    }
+
+    pub fn is_rust(&self) -> bool {
+        *self == Self::Rust
+    }
+
+    pub fn scenarios(self, harness: Harness, suite: Suite) -> &'static [Scenario] {
+        use Scenario::*;
+        match (self, suite) {
+            (Self::Rust, _) => harness.scenarios(suite),
+            (_, Suite::Concurrency) => &[Steady, HeadOfLine, Cancel],
+            (_, Suite::Workloads) => &[Text, Stream, LongContext, Mcp],
+            _ => &[Steady],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Suite {
     #[default]
     Lifecycle,
@@ -84,6 +117,8 @@ impl History {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Driver::is_rust")]
+    pub driver: Driver,
     #[serde(default)]
     pub harness: Harness,
     pub case_id: usize,
@@ -147,12 +182,24 @@ impl Plan {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.harness.scenarios(self.suite).contains(&self.scenario),
-            "{:?} is not supported for {} in {:?}. Check --dry-run for available scenarios",
+            self.driver.is_rust() || self.harness != Harness::OpenCode,
+            "the TypeScript driver supports Codex and Claude Code only"
+        );
+        ensure!(
+            self.driver != Driver::TypescriptCli || self.harness == Harness::Claude,
+            "--driver typescript-cli requires --harness claude"
+        );
+        ensure!(
+            self.driver
+                .scenarios(self.harness, self.suite)
+                .contains(&self.scenario),
+            "{:?} is not supported by the {} driver for {} in {:?}",
             self.scenario,
+            self.driver.name(),
             self.harness.name(),
             self.suite
         );
+        ensure!(!self.strategies.is_empty(), "each plan requires a strategy");
         for strategy in &self.strategies {
             ensure!(
                 self.harness.strategies(self.suite).contains(strategy),
@@ -238,6 +285,9 @@ impl Plan {
             self.turns,
             self.history
         );
+        if !self.driver.is_rust() {
+            label.push_str(&format!(" driver={}", self.driver.name()));
+        }
         if self.suite == Suite::Idle {
             label.push_str(&format!(
                 " gap={}ms threshold={}ms pool={} lru={}",

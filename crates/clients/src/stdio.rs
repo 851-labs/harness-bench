@@ -188,6 +188,7 @@ impl Stream {
             "missing or unexpected tool"
         );
         Ok(Reply {
+            adapter_ms: None,
             text: self.text,
             first_at: self.first.context("no streamed reply")?,
             last_at: self.last.context("no final text")?,

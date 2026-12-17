@@ -161,13 +161,7 @@ impl Runner<'_> {
                 std::collections::btree_map::Entry::Vacant(e) => {
                     let client = timeout(
                         self.plan.timeout(),
-                        Client::launch(
-                            self.plan.harness,
-                            self.env.command(self.binary),
-                            cwd,
-                            session,
-                            None,
-                        ),
+                        self.env.launch(self.binary, cwd, session, None),
                     )
                     .await
                     .context("worker launch timed out")??;
@@ -259,6 +253,7 @@ impl Runner<'_> {
             .context("empty wave")?
             .duration_since(start));
         let bytes: Option<u64> = self.workers.values().map(|w| w.client.bytes()).sum();
+        let node_bytes = self.env.node_bytes();
         let target_end = replies.get(&1).map(|(_, r)| r.reply.completed_at);
         let mut completed = 0;
         for (session, (pid, outcome)) in replies {
@@ -295,6 +290,7 @@ impl Runner<'_> {
             }
             completed += 1;
             samples.push(Sample {
+                node_bytes,
                 stream: crate::workload::Stream::from(&outcome.reply),
                 case_id: plan.case_id,
                 repeat: self.repeat,
@@ -333,7 +329,7 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
     let replay = Replay::configured(plan.replay())?;
     let mut runner = Runner {
         workers: BTreeMap::new(),
-        env: TrialEnv::new(&replay.base_url(), plan.workspaces, plan.harness, false)?,
+        env: TrialEnv::for_plan(&replay.base_url(), plan, binary).await?,
         binary,
         plan,
         repeat,
@@ -378,7 +374,9 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
             .context("concurrent shutdown timed out")??;
     }
     let shutdown_ms = ms(start.elapsed());
+    let node = runner.env.stop_host(plan).await?;
     Ok(Trial {
+        node,
         fault: None,
         case_id: plan.case_id,
         repeat,

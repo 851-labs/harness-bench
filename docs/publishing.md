@@ -44,7 +44,7 @@ The public file includes timestamps, platform, versions, run parameters and grou
 
 ## Preview and publish
 
-To preview your full baseline, copy `results/baseline.json` to `site/benchmarks.json`. Use Node.js 24 and npm from the [site directory](../site/). The benchmark itself only needs Rust and the CLIs you measure.
+To preview your full baseline, copy `results/baseline.json` to `site/benchmarks.json`. Use Node.js 24 and npm from the [site directory](../site/). The published baseline uses the native Rust driver. TypeScript driver runs remain separate and can be read with `harness-bench report`.
 
 ```sh
 cd site

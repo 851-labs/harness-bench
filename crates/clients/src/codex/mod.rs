@@ -229,6 +229,7 @@ impl StreamedReply {
                     done["error"]
                 );
                 return Ok(Some(Reply {
+                    adapter_ms: None,
                     deltas: self.deltas,
                     last_at: self.last_at.context("missing last text delta")?,
                     tool_ms: None,

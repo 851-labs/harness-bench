@@ -102,6 +102,7 @@ impl Harness {
 }
 
 pub enum Client {
+    Node(crate::node::Worker),
     Codex(codex::Client),
     Claude(claude::Client),
     OpenCode(opencode::Client),
@@ -135,6 +136,7 @@ impl Client {
 
     pub fn pid(&self) -> Option<u32> {
         match self {
+            Self::Node(worker) => Some(worker.pid),
             Self::Codex(c) => c.pid(),
             Self::Claude(c) => c.pid(),
             Self::OpenCode(c) => c.pid(),
@@ -162,6 +164,7 @@ impl Client {
         tool: Option<Value>,
     ) -> Result<String> {
         match self {
+            Self::Node(worker) => worker.open(cwd, existing).await,
             Self::Codex(c) => c.open_with(cwd, PROVIDER, existing, tool).await,
             Self::OpenCode(c) => c.open(cwd, existing).await,
             Self::Claude(c) => Ok(c.session().to_owned()),
@@ -169,6 +172,7 @@ impl Client {
     }
     pub async fn unload(&mut self, thread: &str) -> Result<()> {
         match self {
+            Self::Node(worker) => worker.unload(thread).await,
             Self::Codex(c) => c.unload(thread).await,
             Self::OpenCode(c) => c.close(thread).await,
             Self::Claude(_) => bail!("Claude Code cannot unload an individual session"),
@@ -176,6 +180,7 @@ impl Client {
     }
     pub async fn stop(self) -> Result<()> {
         match self {
+            Self::Node(worker) => worker.stop().await,
             Self::Codex(c) => c.stop().await,
             Self::Claude(c) => c.stop().await,
             Self::OpenCode(c) => c.stop().await,
@@ -187,25 +192,24 @@ impl Client {
         prompt: &str,
         tool: Option<ToolCall>,
     ) -> Result<Reply> {
-        match self {
-            Self::Codex(c) => c.turn_with(thread, prompt, tool).await,
-            Self::Claude(c) => Ok(c.run(thread, prompt, false, tool.as_ref()).await?.reply),
-            Self::OpenCode(c) => {
-                let turn = Turn {
-                    thread: thread.to_owned(),
-                    prompt: prompt.to_owned(),
-                    interrupt: false,
-                };
-                Ok(c.batch(&[turn], tool.as_ref())
-                    .await?
-                    .pop()
-                    .context("missing OpenCode reply")?
-                    .reply)
-            }
-        }
+        let single = || {
+            [Turn {
+                thread: thread.to_owned(),
+                prompt: prompt.to_owned(),
+                interrupt: false,
+            }]
+        };
+        let results = match self {
+            Self::Codex(c) => return c.turn_with(thread, prompt, tool).await,
+            Self::Claude(c) => return Ok(c.run(thread, prompt, false, tool.as_ref()).await?.reply),
+            Self::OpenCode(c) => c.batch(&single(), tool.as_ref()).await?,
+            Self::Node(c) => c.batch(&single(), tool.as_ref()).await?,
+        };
+        Ok(results.into_iter().next().context("missing reply")?.reply)
     }
     pub async fn batch(&mut self, turns: &[Turn]) -> Result<Vec<Outcome>> {
         match self {
+            Self::Node(c) => c.batch(turns, None).await,
             Self::Codex(c) => c.batch(turns).await,
             Self::OpenCode(c) => c.batch(turns, None).await,
             Self::Claude(c) => {
@@ -226,6 +230,7 @@ impl Client {
         expected: &str,
     ) -> Result<Instant> {
         match self {
+            Self::Node(_) => bail!("crash probe requires a native driver"),
             Self::Codex(c) => c.crash_during_turn(thread, prompt, expected).await,
             Self::OpenCode(c) => c.crash_during_turn(thread, prompt, expected).await,
             Self::Claude(_) => bail!("Claude Code cannot run an isolated crash probe"),

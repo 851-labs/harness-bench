@@ -1,0 +1,25 @@
+{
+  "name": "lil-harness-kit",
+  "private": true,
+  "version": "0.6.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "npm run build && tsc -p tests/tsconfig.json",
+    "test": "npm run typecheck && node --test tests/adapters/*.test.mjs",
+    "test:live": "npm run build && cargo test --locked --test adapters -- --include-ignored --test-threads=1",
+    "bench:adapters": "npm run build && cargo build --locked --release && node scripts/compare.mjs",
+    "format:check": "prettier --check 'packages/*/src/**/*.ts' 'bench/src/**/*.ts' 'tests/adapters/*.{mjs,ts}' scripts/compare.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "prettier": "3.10.3",
+    "typescript": "7.0.2"
+  }
+}
