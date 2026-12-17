@@ -1,6 +1,7 @@
 mod cli;
 mod concurrency;
 mod environment;
+mod harness;
 mod idle;
 mod memory;
 mod mock_mcp;
@@ -39,6 +40,10 @@ async fn main() -> Result<()> {
             }
         },
         Action::Report { directory } => report::read(&directory),
+        Action::Export {
+            directories,
+            output,
+        } => report::export::publish(&directories, output.as_deref()),
     }
 }
 
@@ -53,7 +58,7 @@ async fn run(args: Run) -> Result<()> {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "harness":"codex", "trials":total, "scheduled_idle_ms": waits, "plans":plans
+                "harness":plans[0].harness, "trials":total, "scheduled_idle_ms": waits, "plans":plans
             }))?
         );
         return Ok(());
@@ -69,11 +74,11 @@ async fn run(args: Run) -> Result<()> {
         "{} already exists. Use a new output directory",
         output.display()
     );
-    let mut binary = args.codex;
+    let mut binary = args.binary;
     if binary.components().count() > 1 {
         binary = std::path::absolute(binary)?;
     }
-    let version = environment::codex_version(&binary).await?;
+    let version = environment::version(plans[0].harness, &binary).await?;
     let mut output = report::Output::new(output, plans, started, &version)?;
     eprintln!("{version} · local Rust replay · {} case(s)", plans.len());
     let mut done = 0;

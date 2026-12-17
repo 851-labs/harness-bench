@@ -1,5 +1,7 @@
 # Idle suite
 
+Codex and OpenCode run all five policies. Claude Code supports `keep-alive` and `shutdown-after-idle` with one worker per session. OpenCode uses ACP close and resume for eviction. A closed handle does not guarantee that the server freed the underlying memory.
+
 A case warms each conversation with `turns - 1` real prompts, pauses the whole workload once, then revisits every session in reverse order. The final round starts with the two hottest threads when the LRU size is two. The clock for idle expiry starts at the end of the complete warm-up. This is a shared idle interval across the application.
 
 ```sh
@@ -12,9 +14,9 @@ The full sweep spans 1, 8, 32 and 64 sessions, gaps of 0, 5, 30, 60 and 300 seco
 
 | Strategy | Behavior |
 | --- | --- |
-| keep-alive | Retain all threads on one server |
-| unload-after-idle | At the threshold unsubscribe every loaded thread and wait for its closure |
-| shutdown-after-idle | At the threshold stop the shared server and subsequently restart it |
+| keep-alive | Retain all conversations on their existing workers |
+| unload-after-idle | At the threshold unsubscribe or close each loaded thread and wait for acknowledgement |
+| shutdown-after-idle | At the threshold stop all workers and restart on demand |
 | lru | Before opening a thread at capacity, evict the least recently used thread |
 | bounded-pool | Assign sessions to at most `--pool-size` servers in round-robin order and keep their threads |
 
@@ -26,5 +28,5 @@ The threshold applies when the planned gap is at least the threshold. The time n
 
 - **First** measures time to the first text of the first returning prompt. **Return** pools all returning prompts. Both show medians in milliseconds. The p95 column needs 20 returning prompts.
 - **Idle MiB** is the median footprint at the end of the idle window before waking. **MiB·s** integrates the last observed memory until each next sample, including any maintenance overrun.
-- **CPU %** is aggregate app-server CPU time divided by measured idle time. Release intervals are excluded from both values. One fully occupied core is 100%. macOS uses user and system Mach ticks scaled by the host timebase. Linux uses user and system ticks from `/proc/<pid>/stat`. Short gaps may be below the OS counter resolution. Gaps of zero and measured idle times below 1 ms have no CPU percentage.
+- **CPU %** is aggregate worker CPU time divided by measured idle time. Release intervals are excluded from both values. One fully occupied core is 100%. macOS uses user and system Mach ticks scaled by the host timebase. Linux uses user and system ticks from `/proc/<pid>/stat`. Short gaps may be below the OS counter resolution. Gaps of zero and measured idle times below 1 ms have no CPU percentage.
 - **Resumes** counts reopened threads in the returning round. **Evicts** counts LRU removals over all rounds. Both are totals across repetitions.

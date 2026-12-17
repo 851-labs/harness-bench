@@ -7,6 +7,10 @@ use std::fmt::Write;
 
 const PREFIX: &str = "replay:harness-bench-";
 
+pub(super) fn session_id(text: &str) -> Option<usize> {
+    text.lines().next()?.strip_prefix(PREFIX)?.parse().ok()
+}
+
 pub fn prompt(session: usize) -> String {
     format!("{PREFIX}{session:04}")
 }
@@ -83,12 +87,7 @@ pub fn identify(body: &Value, config: Config) -> Option<(usize, usize, bool)> {
                 if text.starts_with("<environment_context>") {
                     continue;
                 }
-                let id = text
-                    .lines()
-                    .next()?
-                    .strip_prefix(PREFIX)?
-                    .parse::<usize>()
-                    .ok()?;
+                let id = session_id(text)?;
                 if id == 0
                     || text != input(id, prompts + 1, history_bytes)
                     || prompts != replies
@@ -145,6 +144,26 @@ pub fn identify(body: &Value, config: Config) -> Option<(usize, usize, bool)> {
     ))
 }
 
+/// Both wire formats use the exact same ASCII chunks.
+pub(super) fn chunks(text: &str, chunk_bytes: usize) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let n = if chunk_bytes != 0 {
+            chunk_bytes
+        } else if text.len() == rest.len() {
+            16
+        } else {
+            rest.len()
+        };
+        let (chunk, tail) = rest.split_at(n.min(rest.len()));
+        rest = tail;
+        Some(chunk)
+    })
+}
+
 /// Deterministic event bytes. HTTP handles pacing separately.
 pub fn stream(model: &str, session: usize, turn: usize, config: Config, call: bool) -> String {
     let id = if call {
@@ -190,18 +209,7 @@ pub fn stream(model: &str, session: usize, turn: usize, config: Config, call: bo
         );
         item["arguments"] = json!(args);
     } else {
-        let mut rest = text.as_str();
-        while !rest.is_empty() {
-            let size = if config.chunk_bytes > 0 {
-                config.chunk_bytes
-            } else if rest.len() == text.len() {
-                16
-            } else {
-                rest.len()
-            };
-            // All generated text is ASCII.
-            let (delta, tail) = rest.split_at(size.min(rest.len()));
-            rest = tail;
+        for delta in chunks(&text, config.chunk_bytes) {
             emit(json!({
                 "type":"response.output_text.delta", "item_id":item_id,
                 "output_index":0, "content_index":0, "delta":delta

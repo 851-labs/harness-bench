@@ -4,15 +4,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::harness::Client;
 use anyhow::{Context, Result, ensure};
-use harness_bench_codex::Client;
 use harness_bench_replay::{self as replay, Replay};
 use serde::Serialize;
 use tokio::time::timeout;
 
-use crate::environment::{PROVIDER, TrialEnv};
+use crate::environment::TrialEnv;
 use crate::idle::{Idle, Point};
-use crate::memory;
 use crate::plan::{Plan, Scenario, Suite};
 use crate::policy::{Release, Strategy};
 use crate::workload::{self, Probe, Stream};
@@ -62,10 +61,7 @@ pub struct Trial {
 type Servers = BTreeMap<usize, Client>;
 
 fn footprint(servers: &Servers) -> Option<u64> {
-    servers
-        .values()
-        .map(|c| c.pid().and_then(memory::bytes))
-        .sum()
+    servers.values().map(Client::bytes).sum()
 }
 
 pub fn ms(duration: Duration) -> f64 {
@@ -91,7 +87,10 @@ impl Runner<'_> {
     async fn step(&mut self, session: usize, turn: usize, blocked_ms: f64) -> Result<Sample> {
         let workspace = (session - 1) % self.env.workspaces.len() + 1;
         let cwd = &self.env.workspaces[workspace - 1];
-        let slot = self.strategy.slot(session, workspace, self.plan.pool_size);
+        let slot = self
+            .plan
+            .harness
+            .slot(self.strategy, session, workspace, self.plan.pool_size);
         let release = self.strategy.release();
         let prompt = replay::input(session, turn, self.plan.history.bytes());
         let started = Instant::now();
@@ -99,7 +98,14 @@ impl Runner<'_> {
         let client = match self.servers.entry(slot) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let client = Client::launch(self.env.command(self.binary)).await?;
+                let client = Client::launch(
+                    self.plan.harness,
+                    self.env.command(self.binary),
+                    cwd,
+                    session,
+                    self.threads[session - 1].as_deref(),
+                )
+                .await?;
                 server_start_ms = Some(ms(started.elapsed()));
                 entry.insert(client)
             }
@@ -124,9 +130,8 @@ impl Runner<'_> {
             let before = Instant::now();
             *thread = Some(
                 client
-                    .open_with(
+                    .open(
                         cwd,
-                        PROVIDER,
                         thread.as_deref(),
                         workload::registration(self.plan.scenario),
                     )
@@ -137,7 +142,7 @@ impl Runner<'_> {
         let thread_id = self.threads[session - 1]
             .as_deref()
             .context("missing thread")?;
-        let pid = client.pid().context("missing Codex process")?;
+        let pid = client.pid().context("missing harness process")?;
         let probe = if session == 1 && turn == 1 && self.plan.scenario.fault() {
             Some(
                 workload::probe(client, cwd, self.plan.scenario)
@@ -148,10 +153,10 @@ impl Runner<'_> {
             None
         };
         let reply = client
-            .turn_with(
+            .turn(
                 thread_id,
                 &prompt,
-                workload::expected(self.plan.scenario, session, turn),
+                workload::expected(self.plan.harness, self.plan.scenario, session, turn),
             )
             .await?;
         let mut excluded_ms = 0.;
@@ -234,11 +239,7 @@ impl Runner<'_> {
             servers: self.servers.len(),
             loaded_threads: self.loaded.len(),
             server_bytes: footprint(&self.servers),
-            process_cpu_ms: self
-                .servers
-                .values()
-                .map(|c| c.pid().and_then(memory::cpu_ms))
-                .sum(),
+            process_cpu_ms: self.servers.values().map(Client::cpu_ms).sum(),
         }
     }
 
@@ -308,10 +309,12 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
         return crate::concurrency::run(plan, repeat, strategy, binary).await;
     }
     let replay = Replay::configured(plan.replay()).context("starting local replay server")?;
-    let env = TrialEnv::new(&replay.base_url(), plan.workspaces)?;
-    if plan.scenario == Scenario::Mcp {
-        env.enable_mock_mcp()?;
-    }
+    let env = TrialEnv::new(
+        &replay.base_url(),
+        plan.workspaces,
+        plan.harness,
+        plan.scenario == Scenario::Mcp,
+    )?;
     let mut runner = Runner {
         env,
         fault: None,
@@ -355,7 +358,7 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
     let start = Instant::now();
     timeout(plan.timeout(), runner.stop())
         .await
-        .context("Codex shutdown timed out")??;
+        .context("harness shutdown timed out")??;
     let shutdown_ms = ms(start.elapsed());
     let stats = replay.finish().context("validating replay")?;
     Ok(Trial {

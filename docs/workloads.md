@@ -8,7 +8,7 @@ harness-bench run --suite workloads --scenario tool,mcp --strategy shared,shared
 harness-bench run --suite workloads --scenario provider-error,disconnect
 ```
 
-By default the suite exercises all seven scenarios on one shared server. Use `--strategy` to select any of the five lifecycle policies. Serial turn timings include process and thread setup as in the [lifecycle suite](methodology.md).
+Codex supports all seven scenarios. Both additional harnesses support text, stream, long-context and MCP. OpenCode also supports provider-error. The default strategy is shared for Codex and OpenCode and per-session for Claude Code. Use `--strategy per-session` for the common policy used in the published workload results. Serial turn timings include process and thread setup as in the [lifecycle suite](methodology.md).
 
 | Scenario | Behavior |
 | --- | --- |
@@ -28,14 +28,16 @@ The flags `--first-token-ms`, `--chunk-ms`, `--chunk-bytes` and `--reply-bytes` 
 
 ## Tool contract
 
-Both tools accept exactly two positive integers, session and turn, and return a deterministic receipt. Neither reads a project, executes a shell command or calls a network service. The MCP server runs from the current executable with a private stdio connection. A tool turn requires two HTTP requests. The first advertises the tool and receives a function call. The second carries the matching call and result before replay sends the assistant text. The client checks routing, arguments and the completed tool item. The server checks each receipt, including prior receipts replayed after a resume.
+Codex’s dynamic tool and the MCP tool accept exactly two positive integers, session and turn, and return a deterministic receipt. Neither reads a project, executes a shell command or calls a network service. The MCP server runs from the current executable with a private stdio connection. A tool turn requires two HTTP requests. The first advertises the tool and receives a function call. The second carries the matching call and result before replay sends the assistant text. The client checks routing, arguments and the completed tool item. Claude Code allows only the named MCP tool. OpenCode exposes it directly with Code Mode disabled for the fixture. The server checks each receipt, including prior receipts replayed after a resume.
 
 ## Fault contract
 
-Each fault trial injects one additional request before the first measured prompt. A dedicated thread runs on the same app-server PID. The runner verifies the expected error notification, absence of retries, correct partial text or provider marker, and a terminal failed turn. It then unloads the probe thread and requires a valid response on the measured thread. A timeout, unrelated failure, wrong PID or additional probe fails the trial.
+A fault trial requires a disposable session on the same worker. Claude Code has no second session on the same process. OpenCode retries truncated streams automatically, so it cannot satisfy the disconnect contract.
+
+Each fault trial injects one additional request before the first measured prompt. A dedicated thread runs on the same worker. The runner verifies the expected error notification, absence of retries, correct partial text or provider marker, and a terminal failed turn. It then unloads the probe thread and requires a valid response on the measured thread. A timeout, unrelated failure, wrong PID or additional probe fails the trial.
 
 The `fault` record gives detection time from probe submission, time to failed completion, time from failed completion to the next valid text, and the probe interval excluded from normal prompt latency. Recovery includes probe cleanup. The expected failure contributes no successful text sample.
 
 ## Reading the results
 
-**Stream** is median time between the first and last nonempty assistant deltas. **Calls** counts verified tools. **Tool** is median duration reported by Codex in whole milliseconds and can be zero. **Detect** and **Recover** are median times for the fault contract above. **Requests** includes the second request of each tool turn and any fault probe. `samples.jsonl` stores bytes, delta counts, streaming duration and tool time under `stream`. The report aggregates them under `workload` in `summary.json`.
+**Stream** is median time between the first and last nonempty assistant deltas. **Calls** counts verified tools. **Tool** uses the median duration reported by Codex in whole milliseconds, which can be zero. Claude Code and OpenCode measure elapsed time between a client-visible tool call and its receipt. These boundaries differ by transport. **Detect** and **Recover** are median times for the fault contract above. **Requests** includes the second request of each tool turn and any fault probe. `samples.jsonl` stores bytes, delta counts, streaming duration and tool time under `stream`. The report aggregates them under `workload` in `summary.json`.

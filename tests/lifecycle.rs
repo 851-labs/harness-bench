@@ -501,3 +501,180 @@ fn workloads_validate_paced_text_tools_and_expected_failures() {
         }
     }
 }
+
+#[test]
+fn adapter_selection_is_explicit_and_resolved_before_launch() {
+    for (harness, lifecycle, workloads) in [
+        ("codex", 5, 7),
+        ("claude", 2, 4),
+        ("claude-code", 2, 4),
+        ("opencode", 5, 5),
+    ] {
+        for (suite, plans, strategies) in [("lifecycle", 1, lifecycle), ("workloads", workloads, 1)]
+        {
+            let result = bench()
+                .env_clear()
+                .args(["run", "--harness", harness, "--suite", suite, "--dry-run"])
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+            let expected = if harness == "claude-code" {
+                "claude"
+            } else {
+                harness
+            };
+            assert_eq!(data["harness"], expected);
+            let cases = data["plans"].as_array().unwrap();
+            assert_eq!(cases.len(), plans);
+            for case in cases {
+                assert_eq!(case["harness"], expected);
+                assert_eq!(case["strategies"].as_array().unwrap().len(), strategies);
+            }
+        }
+    }
+    for flags in [
+        "--harness claude --strategy shared",
+        "--harness claude --suite concurrency --scenario crash",
+        "--harness claude --suite workloads --scenario provider-error",
+        "--harness opencode --suite workloads --scenario disconnect",
+        "--harness opencode --suite workloads --scenario tool",
+        "--harness opencode --claude invalid",
+        "--harness claude --codex invalid",
+        "--opencode invalid",
+    ] {
+        let result = bench()
+            .env_clear()
+            .args(["run", "--dry-run"])
+            .args(flags.split_whitespace())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{flags}");
+    }
+}
+
+fn adapter_contract(harness: &str) {
+    let tmp = Scratch::new().unwrap();
+    let verify = |suite: &str, extra: &[&str]| {
+        let dir = tmp.path().join(suite);
+        let mut args = vec![
+            "--harness",
+            harness,
+            "--suite",
+            suite,
+            "--sessions",
+            "2",
+            "--turns",
+            "2",
+            "--repeats",
+            "1",
+        ];
+        args.extend(extra);
+        let summary = live(&dir, &args);
+        let manifest = json(&dir.join("manifest.json"));
+        assert_eq!(summary["harness"], harness);
+        assert_eq!(manifest["harness"], harness);
+        assert_eq!(manifest["harness_version"], summary["harness_version"]);
+        assert!(manifest.get("codex").is_none());
+        assert_eq!(manifest["replay"], harness_bench_replay::MESSAGES_ENGINE);
+        let samples = lines(&dir.join("samples.jsonl"));
+        let trials = lines(&dir.join("trials.jsonl"));
+        for t in &trials {
+            assert_eq!(t["replay"]["unknown"], 0);
+            assert_eq!(t["replay"]["rewrite_misses"], 0);
+        }
+        for row in &samples {
+            assert!(row["first_text_ms"].as_f64().unwrap() > 0.);
+            assert!(row["stream"]["deltas"].as_u64().unwrap() > 0);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            assert!(row["server_bytes"].as_u64().unwrap() > 0);
+        }
+        (samples, trials)
+    };
+    let (samples, _) = verify("lifecycle", &[]);
+    let rows = |s: &str| {
+        samples
+            .iter()
+            .filter(|row| row["strategy"] == s)
+            .map(|x| x["pid"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let persistent = rows("per-session");
+    assert_eq!(persistent.len(), 4);
+    assert_ne!(persistent[0], persistent[1]);
+    assert_eq!(&persistent[..2], &persistent[2..]);
+    let cold = rows("per-turn");
+    assert_ne!(cold[0], cold[2]);
+    if harness == "opencode" {
+        let shared = rows("shared-evict");
+        assert_eq!(shared.len(), 4);
+        assert!(shared.iter().all(|n| *n == shared[0]));
+    } else {
+        assert_eq!(samples.len(), 8);
+    }
+    let (_, idle) = verify(
+        "idle",
+        &[
+            "--strategy",
+            "shutdown-after-idle",
+            "--idle-ms",
+            "60",
+            "--idle-after-ms",
+            "10",
+        ],
+    );
+    assert_eq!(idle[0]["idle"]["retained_bytes"], 0);
+    let (samples, concurrent) = verify(
+        "concurrency",
+        &[
+            "--strategy",
+            if harness == "opencode" {
+                "shared"
+            } else {
+                "per-session"
+            },
+        ],
+    );
+    assert!(
+        concurrent
+            .iter()
+            .any(|t| t["parallel"]["cancellation"].is_object())
+    );
+    assert_eq!(samples.len(), concurrent.len() * 4 - 1);
+    if harness == "opencode" {
+        assert!(
+            concurrent
+                .iter()
+                .any(|t| t["parallel"]["recovery"].is_object())
+        );
+    }
+    let (samples, workloads) = verify("workloads", &[]);
+    assert_eq!(
+        samples
+            .iter()
+            .filter(|r| r["stream"]["tool_ms"].is_number())
+            .count(),
+        4
+    );
+    assert!(
+        workloads
+            .iter()
+            .any(|t| t["replay"]["tool_calls"] == 4 && t["replay"]["requests"] == 8)
+    );
+    assert_eq!(
+        workloads.iter().any(|t| t["fault"].is_object()),
+        harness == "opencode"
+    );
+}
+
+#[test]
+#[ignore = "requires native Claude Code on PATH"]
+fn live_claude_code() {
+    adapter_contract("claude");
+}
+
+#[test]
+#[ignore = "requires native OpenCode v2 on PATH"]
+fn live_opencode_acp() {
+    adapter_contract("opencode");
+}

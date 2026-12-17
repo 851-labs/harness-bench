@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
-use harness_bench_codex::{Client, Outcome, Turn};
+use harness_bench_clients::{Outcome, Turn};
 use harness_bench_replay::{self as replay, Replay};
 use serde::Serialize;
 use tokio::process::Command;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::environment::{PROVIDER, TrialEnv};
-use crate::memory;
+use crate::environment::TrialEnv;
+use crate::harness::{Client, Harness};
 use crate::plan::{Plan, Scenario};
 use crate::policy::Strategy;
 use crate::trial::{Sample, Trial, ms};
@@ -76,7 +76,7 @@ struct Group {
 async fn run_group(
     worker: Worker,
     turns: Vec<(usize, Turn)>,
-    restart: Option<Command>,
+    restart: Option<(Harness, Command)>,
     sessions: usize,
 ) -> Result<Group> {
     let Worker {
@@ -85,15 +85,16 @@ async fn run_group(
         probe,
     } = worker;
     let mut crash = None;
-    if let Some(cmd) = restart {
+    if let Some((harness, cmd)) = restart {
         let old_pid = client.pid().context("missing victim PID")?;
         let probe = probe.as_deref().context("missing dedicated crash probe")?;
         let killed = client
             .crash_during_turn(probe, replay::PROBE, &replay::answer(0, 1))
             .await?;
-        client = Client::launch(cmd).await?;
+        let (&session, (cwd, id)) = threads.first_key_value().context("missing victim thread")?;
+        client = Client::launch(harness, cmd, cwd, session, Some(id)).await?;
         for (cwd, id) in threads.values() {
-            client.open(cwd, PROVIDER, Some(id)).await?;
+            client.open(cwd, Some(id), None).await?;
         }
         let replacement = client.pid().context("missing replacement PID")?;
         ensure!(
@@ -143,8 +144,12 @@ impl Runner<'_> {
     }
 
     fn slot(&self, session: usize) -> usize {
-        self.strategy
-            .slot(session, self.workspace(session), self.plan.pool_size)
+        self.plan.harness.slot(
+            self.strategy,
+            session,
+            self.workspace(session),
+            self.plan.pool_size,
+        )
     }
 
     async fn setup(&mut self) -> Result<()> {
@@ -156,7 +161,13 @@ impl Runner<'_> {
                 std::collections::btree_map::Entry::Vacant(e) => {
                     let client = timeout(
                         self.plan.timeout(),
-                        Client::launch(self.env.command(self.binary)),
+                        Client::launch(
+                            self.plan.harness,
+                            self.env.command(self.binary),
+                            cwd,
+                            session,
+                            None,
+                        ),
                     )
                     .await
                     .context("worker launch timed out")??;
@@ -167,13 +178,13 @@ impl Runner<'_> {
                     })
                 }
             };
-            let id = timeout(self.plan.timeout(), worker.client.open(cwd, PROVIDER, None))
+            let id = timeout(self.plan.timeout(), worker.client.open(cwd, None, None))
                 .await
                 .context("thread setup timed out")??;
             worker.threads.insert(session, (cwd.clone(), id));
             if session == 1 && self.plan.scenario == Scenario::Crash {
                 worker.probe = Some(
-                    timeout(self.plan.timeout(), worker.client.open(cwd, PROVIDER, None))
+                    timeout(self.plan.timeout(), worker.client.open(cwd, None, None))
                         .await
                         .context("probe setup timed out")??,
                 );
@@ -214,7 +225,7 @@ impl Runner<'_> {
                 .remove(&slot)
                 .context("missing concurrent worker")?;
             let restart = (target_wave && slot == self.slot(1) && plan.scenario == Scenario::Crash)
-                .then(|| self.env.command(self.binary));
+                .then(|| (plan.harness, self.env.command(self.binary)));
             let count = plan.sessions;
             tasks.spawn(async move {
                 run_group(worker, turns, restart, count)
@@ -247,11 +258,7 @@ impl Runner<'_> {
             .max()
             .context("empty wave")?
             .duration_since(start));
-        let bytes: Option<u64> = self
-            .workers
-            .values()
-            .map(|w| w.client.pid().and_then(memory::bytes))
-            .sum();
+        let bytes: Option<u64> = self.workers.values().map(|w| w.client.bytes()).sum();
         let target_end = replies.get(&1).map(|(_, r)| r.reply.completed_at);
         let mut completed = 0;
         for (session, (pid, outcome)) in replies {
@@ -326,7 +333,7 @@ pub async fn run(plan: &Plan, repeat: usize, strategy: Strategy, binary: &Path) 
     let replay = Replay::configured(plan.replay())?;
     let mut runner = Runner {
         workers: BTreeMap::new(),
-        env: TrialEnv::new(&replay.base_url(), plan.workspaces)?,
+        env: TrialEnv::new(&replay.base_url(), plan.workspaces, plan.harness, false)?,
         binary,
         plan,
         repeat,

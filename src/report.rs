@@ -1,3 +1,5 @@
+pub mod export;
+
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -6,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::harness::Harness;
 use crate::memory;
 use crate::plan::{Plan, Suite};
 use crate::policy::Strategy;
@@ -45,6 +48,10 @@ impl Latencies {
 #[derive(Debug, Serialize, Deserialize)]
 struct Summary {
     schema_version: u32,
+    #[serde(default)]
+    harness: Harness,
+    #[serde(default)]
+    harness_version: String,
     memory_kind: String,
     #[serde(default)]
     plans: Vec<Plan>,
@@ -417,12 +424,13 @@ fn show(summary: &Summary) {
         println!("ms/turn includes teardown. Starts per trial. Live is the maximum server count.");
     }
     println!(
-        "Memory uses sampled Codex processes only ({}).",
+        "Memory scope is {} ({}).",
+        summary.harness.memory_scope(),
         summary.memory_kind
     );
 }
 
-pub fn read(directory: &Path) -> Result<()> {
+fn load(directory: &Path) -> Result<Summary> {
     let path = directory.join("summary.json");
     let data = fs::read(&path).with_context(|| {
         format!(
@@ -435,7 +443,11 @@ pub fn read(directory: &Path) -> Result<()> {
         (1..=SCHEMA).contains(&summary.schema_version),
         "unsupported summary schema"
     );
-    show(&summary);
+    Ok(summary)
+}
+
+pub fn read(directory: &Path) -> Result<()> {
+    show(&load(directory)?);
     Ok(())
 }
 
@@ -448,28 +460,34 @@ pub struct Output {
 }
 
 impl Output {
-    pub fn new(path: PathBuf, plans: &[Plan], start: u128, codex: &str) -> Result<Self> {
+    pub fn new(path: PathBuf, plans: &[Plan], start: u128, version: &str) -> Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::create_dir(&path)
             .with_context(|| format!("creating {}. Use a new output directory", path.display()))?;
-        let manifest = json!({
+        let harness = plans[0].harness;
+        let mut manifest = json!({
             "schema_version": SCHEMA,
             "started_unix_ms": start,
             "harness_bench": env!("CARGO_PKG_VERSION"),
-            "codex": codex,
-            "replay": harness_bench_replay::ENGINE,
+            "harness_version": version,
+            "transport": harness.transport(),
+            "memory_scope":harness.memory_scope(),
+            "replay": harness.api().engine(),
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "memory_kind": memory::KIND,
             "build": if cfg!(debug_assertions) { "debug" } else { "release" },
-            "model": crate::environment::MODEL,
-            "harness": "codex",
-            "shell_snapshot": false,
+            "model": harness.api().model(),
+            "harness": harness,
             "plans": plans,
             "plan": (plans.len() == 1).then(|| &plans[0]),
         });
+        if harness == Harness::Codex {
+            manifest["codex"] = json!(version);
+            manifest["shell_snapshot"] = json!(false);
+        }
         fs::write(
             path.join("manifest.json"),
             serde_json::to_vec_pretty(&manifest)?,
@@ -482,6 +500,8 @@ impl Output {
             },
             summary: Summary {
                 schema_version: SCHEMA,
+                harness,
+                harness_version: version.to_owned(),
                 memory_kind: memory::KIND.to_owned(),
                 plans: plans.to_vec(),
                 strategies: Vec::new(),

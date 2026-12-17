@@ -90,3 +90,46 @@ fn reads_own_process() {
     assert!(cpu_ms(u32::MAX).is_none());
     assert!(bytes(u32::MAX).is_none());
 }
+
+// OpenCode v2's ACP process launches its own private server as a direct
+// child. Don't publish a client-only estimate if the layout is ambiguous.
+#[cfg(target_os = "macos")]
+pub fn private_server(pid: u32) -> Option<u32> {
+    let mut ids = [0i32; 16];
+    // SAFETY: proc_listchildpids writes at most the supplied byte count
+    // into the pid_t buffer, and returns the number of child PIDs.
+    let n = unsafe {
+        libc::proc_listchildpids(
+            pid.try_into().ok()?,
+            ids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&ids) as i32,
+        )
+    };
+    (n == 1 && ids[0] > 0).then_some(ids[0] as u32)
+}
+
+#[cfg(target_os = "linux")]
+pub fn private_server(pid: u32) -> Option<u32> {
+    // A server spawned from a worker thread appears under that task's
+    // children file, not necessarily under the thread-group leader.
+    let mut found = None;
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()? {
+        let path = task.ok()?.path().join("children");
+        let children = match std::fs::read_to_string(path) {
+            Ok(children) => children,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        for child in children.split_whitespace() {
+            if found.replace(child.parse::<u32>().ok()?).is_some() {
+                return None;
+            }
+        }
+    }
+    found
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn private_server(_: u32) -> Option<u32> {
+    None
+}

@@ -1,7 +1,8 @@
-//! Local Responses API replay. Counters are shared across connections. Socket
+//! Local Responses and Messages API replay. Counters are shared across connections. Socket
 //! reads, transcript parsing, pacing and writes never hold the counter lock.
 
 mod http;
+mod messages;
 mod protocol;
 pub mod tool;
 
@@ -20,6 +21,39 @@ pub use protocol::{answer, input, prompt, text};
 use serde_json::{Value, json};
 
 pub const ENGINE: &str = "rust-responses-v3";
+pub const MESSAGES_ENGINE: &str = "rust-messages-v1";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Api {
+    #[default]
+    Responses,
+    Claude,
+    OpenCode,
+}
+
+impl Api {
+    pub fn engine(self) -> &'static str {
+        match self {
+            Self::Responses => ENGINE,
+            _ => MESSAGES_ENGINE,
+        }
+    }
+    pub fn model(self) -> &'static str {
+        match self {
+            Self::Responses => "gpt-5.4",
+            Self::Claude => "claude-sonnet-4-6",
+            Self::OpenCode => "bench",
+        }
+    }
+    pub fn mcp_name(self) -> &'static str {
+        match self {
+            Self::Responses => tool::NAME,
+            Self::Claude => "mcp__bench__bench_echo",
+            Self::OpenCode => "bench_bench_echo",
+        }
+    }
+}
+
 pub const PROVIDER_ERROR: &str = "harness-bench:scripted-provider-error";
 pub const PROBE: &str = "harness-bench:isolated-probe";
 
@@ -47,6 +81,7 @@ impl Scenario {
 
 #[derive(Clone, Copy, Default)]
 pub struct Config {
+    pub api: Api,
     pub sessions: usize,
     pub turns: usize,
     pub history_bytes: usize,
@@ -85,8 +120,21 @@ impl Script {
         let model = body["model"].as_str()?;
         let config = self.config;
         let scenario = config.scenario;
+        let messages = config.api != Api::Responses;
+        if messages && model != config.api.model() {
+            return None;
+        }
         let probe = body["stream"] == true
-            && body["input"].as_array()?.last()?["content"][0]["text"] == PROBE;
+            && if messages {
+                messages::is_probe(body)
+            } else {
+                body["input"].as_array()?.last()?["content"][0]["text"] == PROBE
+            };
+        let stream = if messages {
+            messages::stream
+        } else {
+            protocol::stream
+        };
         if probe {
             if !scenario.requires_probe() {
                 return None;
@@ -96,7 +144,7 @@ impl Script {
                 return None;
             }
             counters.probes += 1;
-            let mut data = protocol::stream(model, 0, 1, Config::default(), false);
+            let mut data = stream(model, 0, 1, Config::default(), false);
             if scenario == Scenario::Disconnect {
                 // Valid HTTP EOF immediately after the first partial delta.
                 // The missing SSE completion is what the client must detect.
@@ -109,7 +157,11 @@ impl Script {
                 ..Default::default()
             });
         }
-        let (session, turn, returned) = protocol::identify(body, config)?;
+        let (session, turn, returned) = if messages {
+            messages::identify(body, config)?
+        } else {
+            protocol::identify(body, config)?
+        };
         if session > config.sessions || turn > config.turns {
             return None;
         }
@@ -132,7 +184,7 @@ impl Script {
             _ => 0,
         };
         Some(Response {
-            data: protocol::stream(
+            data: stream(
                 model,
                 session,
                 turn,
@@ -149,7 +201,7 @@ impl Script {
     fn serve(&self, socket: TcpStream, stop: &AtomicBool) -> io::Result<()> {
         let n = self.active.fetch_add(1, Ordering::AcqRel) + 1;
         self.peak.fetch_max(n, Ordering::AcqRel);
-        let result = http::serve(socket, stop, |body| self.respond(body));
+        let result = http::serve(socket, stop, self.config.api, |body| self.respond(body));
         self.active.fetch_sub(1, Ordering::AcqRel);
         result
     }

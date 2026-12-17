@@ -1,14 +1,18 @@
 # Lifecycle benchmark methodology
 
-The question for the lifecycle suite is how process placement and thread retention affect a sequence of short conversations. All five strategies use the same Codex app-server client, fixture generator, and clock. Run on an otherwise idle machine. Use the release build and keep the binary versions and workload fixed when comparing results.
+The question for the lifecycle suite is how process placement and thread retention affect a sequence of short conversations. Each harness uses its native session protocol with a common fixture generator and clock. Run on an otherwise idle machine. Use the release build and keep the binary versions and workload fixed when comparing results.
 
 ## Execution
 
 A **trial** is one strategy running the whole workload once. Each repetition visits all selected strategies. The first strategy moves to the end on each repetition. Use a repeat count divisible by the number of strategies for a balanced ordering. The runner does not flush filesystem caches. The first launch is a new process, and can have warm files in the OS cache.
 
-Each trial creates its own temporary home, Codex configuration and empty directories. All processes within that trial share the same Codex home. Session 1 uses workspace 1, session 2 uses workspace 2, and assignments wrap around. The runner sends turn 1 to each session, then turn 2 to each, and so on. At most one prompt is outstanding at a time. Open conversations can still retain multiple processes.
+Each trial creates its own temporary home, harness configuration and empty directories. All processes within that trial share the same isolated state. Session 1 uses workspace 1, session 2 uses workspace 2, and assignments wrap around. The runner sends turn 1 to each session, then turn 2 to each, and so on. At most one prompt is outstanding at a time. Open conversations can still retain multiple processes.
 
-The runner starts a server only when the next prompt needs one. Each server receives `initialize` and `initialized` once. Each conversation starts with `thread/start`. Reopening one uses `thread/resume` with its saved ID. Loaded conversations only need `turn/start` for a follow-up.
+The runner starts a worker only when the next prompt needs it. The session boundaries depend on the CLI.
+
+- **Codex** uses `codex app-server` over stdio. The client initializes the server, starts or resumes a thread by ID and sends `turn/start`. It waits for `thread/closed` after unsubscribing.
+- **Claude Code** uses `claude --bare --print` with streaming JSON in both directions, partial messages and an initialization handshake. It assigns a UUID within the trial and passes `--resume` on restart. A stream owns one conversation, so sharing strategies are unavailable. Launch includes the session flags. Opening the handle is bookkeeping and should not be compared to an RPC. A turn requires matching session IDs, streamed text and a successful final result.
+- **OpenCode v2** uses `opencode acp` with a private local server. The driver checks the selected model on `session/new` or `session/resume`, sends `session/prompt` and checks the terminal stop reason. `session/close` detaches the handle. A later resume uses the same saved ID. A detached session can remain cached in the underlying server.
 
 | Strategy | Servers launched per trial | When resources are released |
 | --- | ---: | --- |
@@ -22,11 +26,11 @@ The Codex unload delay is set to zero for all strategies. Only `shared-evict` ex
 
 ## Local replay
 
-Each trial starts a Rust worker thread on a fresh `127.0.0.1` port before timing begins. In the lifecycle suite Codex sends one HTTP POST to `/v1/responses` per turn. The server accepts length-delimited JSON, emits a server-sent event stream and closes the connection. The default lifecycle response has two text deltas with no artificial delay. The token counts are placeholders. The [workloads suite](workloads.md) adds paced text, tools and provider failures. The server uses the Responses API over HTTP and has no live model fallback.
+Each trial starts a Rust worker thread on a fresh `127.0.0.1` port before timing begins. Each lifecycle turn sends one HTTP POST. Codex uses `/v1/responses`. Claude Code and OpenCode use `/v1/messages`. The server accepts length-delimited JSON, emits a server-sent event stream and closes the connection. The default lifecycle response has two text deltas with no artificial delay. The token counts are placeholders. The [workloads suite](workloads.md) adds paced text, tools and provider failures. The server has no live model fallback.
 
 In the default case each session repeats a single prompt such as `replay:harness-bench-0003`. The prompt omits the turn number. The server reconstructs it from the transcript, checks each earlier answer against the session and its position, and checks that the next turn matches its own request count. For example, the second request must carry the first reply, `harness-bench session=0003 turn=0001`. A fresh thread with a missing history cannot pass as a resume.
 
-The manifest identifies the replay engine as `rust-responses-v3`. Turn timings include local HTTP and stream handling, so compare runs that use the same replay engine version.
+The manifest identifies the replay engine as `rust-responses-v3` or `rust-messages-v1`. Both return the same text with the same programmed delays. Client setup, system prompts, provider request sizes, event batching, serialization and loopback HTTP overhead vary by CLI. Compare process policies within a harness first. Cross-harness results describe these specific integrations.
 
 ## Timing and memory
 
@@ -38,8 +42,8 @@ The Rust runner uses a monotonic clock. The start of a sample is immediately bef
 | `strategy`, `pid` | Policy and launched server process ID |
 | `server_start_ms` | Process lookup, spawn and initialization when needed, otherwise null |
 | `thread_open_ms` | Time in thread start or resume when needed, otherwise null |
-| `first_text_ms` | Time from sample start to the first nonempty `item/agentMessage/delta` |
-| `turn_complete_ms` | Time from sample start to the successful `turn/completed` notification |
+| `first_text_ms` | Time from sample start to the first nonempty text delta exposed by the harness |
+| `turn_complete_ms` | Time from sample start to the successful terminal event or RPC response |
 | `release_ms` | Time to unload or stop after completion. Zero when keeping the thread |
 | `servers` | Number of live server handles just after completion |
 | `server_bytes`, `retained_bytes` | Sum over server PIDs before and after the release action. A kept thread uses the same sample for both |
@@ -54,11 +58,11 @@ For memory, the runner takes the maximum observed before or after release in eac
 - Linux sums `VmRSS` from `/proc/<pid>/status`. This can count shared pages multiple times.
 - Missing readings appear as null in JSON and a dash in the table. An empty set of processes contributes zero.
 
-The runner (including its replay thread) and descendants of each launched PID are excluded. Use a native Codex executable. A shell or Node launcher that keeps running between the benchmark and Codex changes what gets measured.
+One worker is a Codex app-server, a Claude Code process, or an OpenCode ACP client with its private server. The `servers` count is the number of such workers. OpenCode memory and CPU include its direct server child. An ambiguous child layout produces missing measurements. The runner, replay thread and MCP helpers are excluded. Use native binaries to avoid measuring launcher scripts.
 
 ## Validation and isolation
 
-Codex processes start with a restricted environment and temporary `HOME`, `CODEX_HOME`, and working directory. The configuration selects the replay provider, disables plugins, apps and shell snapshots, and uses read-only threads. The runner checks the selected provider before submitting text. No model login is required. These controls isolate ordinary local runs, but are not an OS network sandbox. Use trusted executables.
+The runner clears the inherited environment, sets a private `HOME` and working directories and points the provider at loopback. Codex uses a temporary `CODEX_HOME` with plugins, apps and shell snapshots disabled. Claude Code uses an isolated `CLAUDE_CONFIG_DIR`, no built-in tools, a fixed system prompt and explicit MCP configuration. OpenCode uses isolated XDG paths, a custom provider, disabled title generation and a local database. Both Messages clients use dummy credentials. Unexpected permission requests fail the trial. These controls do not enforce an OS network sandbox. Use trusted executables.
 
 Every prompt must return the correct text for its thread and turn. Unexpected server requests, protocol errors, timeouts, failed turns, mismatched IDs and incorrect replay counts fail the run. The runner stops the replay worker and checks every session's request count before appending a trial to the JSONL outputs. The summary appears atomically after all trials succeed.
 

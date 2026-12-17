@@ -7,19 +7,8 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Client, Reply, StreamedReply};
-
-pub struct Turn {
-    pub thread: String,
-    pub prompt: String,
-    pub interrupt: bool,
-}
-
-#[derive(Debug)]
-pub struct Outcome {
-    pub reply: Reply,
-    pub interrupt_at: Option<Instant>,
-}
+use super::{Client, StreamedReply};
+use crate::{Outcome, Turn};
 
 fn input(thread: &str, prompt: &str) -> Value {
     json!({"threadId":thread, "input":[{"type":"text","text":prompt}]})

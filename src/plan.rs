@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::harness::Harness;
 use crate::policy::Strategy;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,8 +82,10 @@ impl History {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default)]
+    pub harness: Harness,
     pub case_id: usize,
     pub suite: Suite,
     pub sessions: usize,
@@ -129,6 +132,7 @@ impl Plan {
             Scenario::Disconnect => Replay::Disconnect,
         };
         Config {
+            api: self.harness.api(),
             sessions: self.sessions,
             turns: self.turns,
             concurrency: self.concurrency,
@@ -142,10 +146,20 @@ impl Plan {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.suite == Suite::Workloads {
+        ensure!(
+            self.harness.scenarios(self.suite).contains(&self.scenario),
+            "{:?} is not supported for {} in {:?}. Check --dry-run for available scenarios",
+            self.scenario,
+            self.harness.name(),
+            self.suite
+        );
+        for strategy in &self.strategies {
             ensure!(
-                Scenario::WORKLOADS.contains(&self.scenario),
-                "invalid workload scenario"
+                self.harness.strategies(self.suite).contains(strategy),
+                "{} is not supported for {} in {:?}. Check --dry-run for available strategies",
+                strategy.name(),
+                self.harness.name(),
+                self.suite
             );
         }
         ensure!(
@@ -216,8 +230,13 @@ impl Plan {
 
     pub fn label(&self) -> String {
         let mut label = format!(
-            "{:?} · sessions={} workspaces={} turns={} history={:?}",
-            self.suite, self.sessions, self.workspaces, self.turns, self.history
+            "{} · {:?} · sessions={} workspaces={} turns={} history={:?}",
+            self.harness.name(),
+            self.suite,
+            self.sessions,
+            self.workspaces,
+            self.turns,
+            self.history
         );
         if self.suite == Suite::Idle {
             label.push_str(&format!(

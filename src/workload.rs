@@ -4,12 +4,16 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use harness_bench_codex::{Client, Fault, Reply, ToolCall};
+use harness_bench_clients::{Fault, Reply, ToolCall};
 use harness_bench_replay::{self as replay, tool};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{environment::PROVIDER, plan::Scenario, trial::ms};
+use crate::{
+    harness::{Client, Harness},
+    plan::Scenario,
+    trial::ms,
+};
 
 #[derive(Debug, Serialize)]
 pub struct Stream {
@@ -39,10 +43,15 @@ pub fn registration(scenario: Scenario) -> Option<Value> {
     })
 }
 
-pub fn expected(scenario: Scenario, session: usize, turn: usize) -> Option<ToolCall> {
+pub fn expected(
+    harness: Harness,
+    scenario: Scenario,
+    session: usize,
+    turn: usize,
+) -> Option<ToolCall> {
     matches!(scenario, Scenario::Tool | Scenario::Mcp).then(|| ToolCall {
         server: (scenario == Scenario::Mcp).then_some(tool::SERVER),
-        name: tool::NAME,
+        name: harness.api().mcp_name(),
         id: tool::call_id(session, turn),
         arguments: tool::arguments(session, turn),
         result: tool::result(session, turn),
@@ -66,7 +75,7 @@ pub async fn probe(
 ) -> Result<(Probe, Instant)> {
     let before = Instant::now();
     let pid = client.pid().context("missing probe PID")?;
-    let thread = client.open(cwd, PROVIDER, None).await?;
+    let thread = client.open(cwd, None, None).await?;
     let text = replay::answer(0, 1);
     let fault = match scenario {
         Scenario::ProviderError => Fault::Provider(replay::PROVIDER_ERROR),

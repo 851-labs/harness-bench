@@ -3,6 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 
+use crate::harness::Harness;
 use crate::plan::{History, Plan, Scenario, Suite};
 use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
@@ -10,31 +11,40 @@ use serde::de::DeserializeOwned;
 use crate::policy::Strategy;
 
 const VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
-const HELP: &str = r#"Compare Codex process lifetimes using deterministic local replies.
+const HELP: &str = r#"Compare coding agent process lifetimes using deterministic local replies.
 
-  harness-bench run [OPTIONS]       Run lifecycle trials
+  harness-bench run [OPTIONS]       Run benchmark trials
   harness-bench report <DIRECTORY>  Print a saved comparison
+  harness-bench export [OPTIONS] <DIRECTORY>...  Export completed runs for the site
   harness-bench help [COMMAND]      Show usage
   harness-bench --version           Print version"#;
 
+const EXPORT_HELP: &str = r#"Export validated summaries and run settings as a single public JSON file.
+
+  harness-bench export [--output FILE] <DIRECTORY>...
+
+Without --output, write JSON to stdout. Use directories from the same host.
+An output file is replaced only after every input has passed validation."#;
 const REPORT_HELP: &str =
     "Print a saved comparison from a completed run.\n\n  harness-bench report <DIRECTORY>";
-const RUN_HELP: &str = r#"Run Codex against deterministic local responses.
+const RUN_HELP: &str = r#"Run a harness against deterministic local responses.
 
   harness-bench run [OPTIONS]
 
   --suite NAME        lifecycle (default), idle, concurrency or workloads
-  --harness codex     Run the native Codex CLI
+  --harness NAME      codex (default), claude or opencode
   --sessions LIST     Conversations per case (default 4)
   --workspaces N      Working directories in rotation (default min(2, sessions))
   --turns N           Prompts per conversation (default 3)
   --repeats N         Trials per strategy (lifecycle 5, other suites 1)
-  --strategy LIST     Repeatable (workloads defaults to shared, others to all)
+  --strategy LIST     Repeatable. Defaults depend on harness and suite
   --history LIST      short,medium,long initial context (default short)
   --timeout-secs N    Deadline per operation, excluding idle waits (default 30)
   --output, --out DIR New result directory (default results/<timestamp>-<pid>)
   --codex PATH        Codex executable (default codex)
-  --dry-run           Print the resolved plan as JSON without running Codex
+  --claude PATH        Claude Code executable (default claude)
+  --opencode PATH      OpenCode v2 executable (default opencode)
+  --dry-run           Print the resolved plan as JSON without starting a harness
   -h, --help          Print help
 
 Lifecycle strategies
@@ -68,12 +78,21 @@ Replay controls for all suites
   --chunk-bytes N     Bytes per text delta (default 32 for stream, else two deltas)
   --reply-bytes N     Total reply size >= 48 (default 512 for stream, else short)
 
+Claude Code supports per-turn and per-session, keep-alive and shutdown-after-idle,
+per-session concurrency without crash, and text, stream, long-context and mcp.
+OpenCode v2 supports all strategies and scenarios except tool and disconnect.
 Lists use commas. Use --dry-run to check the number of trials and idle time."#;
 
 #[derive(Debug)]
 pub enum Action {
     Run(Run),
-    Report { directory: PathBuf },
+    Report {
+        directory: PathBuf,
+    },
+    Export {
+        directories: Vec<PathBuf>,
+        output: Option<PathBuf>,
+    },
     Print(&'static str),
 }
 
@@ -82,7 +101,7 @@ pub struct Run {
     pub plans: Vec<Plan>,
     pub dry_run: bool,
     pub output: Option<PathBuf>,
-    pub codex: PathBuf,
+    pub binary: PathBuf,
 }
 
 pub fn parse() -> Action {
@@ -99,7 +118,37 @@ fn parse_from(args: &[OsString]) -> Result<Action> {
         Some("-h" | "--help" | "help") if args.is_empty() => Ok(Action::Print(HELP)),
         Some("help") if args == ["run"] => Ok(Action::Print(RUN_HELP)),
         Some("help") if args == ["report"] => Ok(Action::Print(REPORT_HELP)),
+        Some("help") if args == ["export"] => Ok(Action::Print(EXPORT_HELP)),
         Some("run") => parse_run(args),
+        Some("export") => {
+            let mut directories = Vec::new();
+            let mut output = None;
+            let mut args = args.iter();
+            while let Some(arg) = args.next() {
+                match arg.to_str() {
+                    Some("--help" | "-h") => return Ok(Action::Print(EXPORT_HELP)),
+                    Some("--output" | "--out") => {
+                        ensure!(output.is_none(), "duplicate --output");
+                        let path = args
+                            .next()
+                            .filter(|v| !v.is_empty() && !v.as_encoded_bytes().starts_with(b"-"))
+                            .context("missing --output file")?;
+                        output = Some(path.into());
+                    }
+                    Some("--") => {
+                        directories.extend(args.map(PathBuf::from));
+                        break;
+                    }
+                    Some(s) if s.starts_with('-') => bail!("unknown export option {s}"),
+                    _ => directories.push(arg.into()),
+                }
+            }
+            ensure!(!directories.is_empty(), EXPORT_HELP);
+            Ok(Action::Export {
+                directories,
+                output,
+            })
+        }
         Some("report") => match args {
             [arg] if arg == "--help" || arg == "-h" => Ok(Action::Print(REPORT_HELP)),
             [arg] if !arg.as_encoded_bytes().starts_with(b"-") => Ok(Action::Report {
@@ -153,7 +202,8 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
     let (mut chunk_ms, mut chunk_bytes, mut reply_bytes) = (None, None, None);
     let (mut widths, mut scenarios, mut first_token_ms, mut straggler_ms) = (None, None, None, 250);
     let mut strategies = Vec::new();
-    let mut codex = PathBuf::from("codex");
+    let mut harness = Harness::Codex;
+    let mut path: Option<(&str, PathBuf)> = None;
     let mut output = None;
     let mut seen = BTreeSet::new();
     let mut args = args.iter();
@@ -196,14 +246,17 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
         };
         let number = || count(text()?, flag);
         match flag {
-            "--harness" => ensure!(text()? == "codex", "only --harness codex is supported"),
+            "--harness" => harness = choice(text()?, flag)?,
             "--suite" => suite = choice(text()?, flag)?,
             "--sessions" => sessions = Some(list(text()?, |s| Ok(usize::from(count(s, flag)?)))?),
             "--workspaces" => workspaces = Some(usize::from(number()?)),
             "--turns" => turns = number()?.into(),
             "--repeats" => repeats = Some(usize::from(number()?)),
             "--timeout-secs" => timeout_secs = number()?,
-            "--codex" => codex = value()?.into(),
+            "--codex" | "--claude" | "--opencode" => {
+                ensure!(path.is_none(), "choose a single harness executable");
+                path = Some((flag, value()?.into()));
+            }
             "--output" => output = Some(value()?.into()),
             "--history" => histories = Some(list(text()?, |s| choice(s, flag))?),
             "--idle-ms" | "--idle-secs" => {
@@ -232,6 +285,17 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
             _ => bail!("unknown option '{flag}'. See harness-bench run --help"),
         }
     }
+    let binary = match path {
+        Some((flag, path)) => {
+            ensure!(
+                flag.trim_start_matches('-') == harness.binary(),
+                "{flag} requires --harness {}",
+                flag.trim_start_matches('-')
+            );
+            path
+        }
+        None => PathBuf::from(harness.binary()),
+    };
     if suite != Suite::Idle {
         for flag in [
             "--idle-ms",
@@ -258,17 +322,14 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
         "--scenario requires concurrency or workloads"
     );
     if strategies.is_empty() && suite == Suite::Workloads {
-        strategies.push(Strategy::Shared);
+        strategies.push(if harness == Harness::Claude {
+            Strategy::PerSession
+        } else {
+            Strategy::Shared
+        });
     }
     if strategies.is_empty() {
-        strategies.extend_from_slice(suite.strategies());
-    }
-    for strategy in &strategies {
-        ensure!(
-            suite.strategies().contains(strategy),
-            "{} is not available for {suite:?}",
-            strategy.name()
-        );
+        strategies.extend_from_slice(harness.strategies(suite));
     }
     let sizes = sessions.unwrap_or_else(|| if sweep { vec![1, 8, 32, 64] } else { vec![4] });
     let histories = histories.unwrap_or_else(|| {
@@ -295,13 +356,12 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
             1
         };
         for &concurrency in widths.as_deref().unwrap_or(&[default_width]) {
-            let defaults: &[Scenario] = if suite == Suite::Workloads {
-                &Scenario::WORKLOADS
-            } else if suite == Suite::Concurrency && concurrency > 1 {
-                &Scenario::CONCURRENCY
-            } else {
-                &[Scenario::Steady]
-            };
+            let defaults: &[Scenario] =
+                if suite == Suite::Workloads || (suite == Suite::Concurrency && concurrency > 1) {
+                    harness.scenarios(suite)
+                } else {
+                    &[Scenario::Steady]
+                };
             for &scenario in scenarios.as_deref().unwrap_or(defaults) {
                 let stream = scenario == Scenario::Stream;
                 let selected: &[History] = if scenario == Scenario::LongContext {
@@ -312,6 +372,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
                 for &history in selected {
                     for &idle_ms in &gaps {
                         let plan = Plan {
+                            harness,
                             case_id: plans.len() + 1,
                             suite,
                             sessions,
@@ -354,7 +415,7 @@ fn parse_run(args: &[OsString]) -> Result<Action> {
     Ok(Action::Run(Run {
         plans,
         dry_run,
-        codex,
+        binary,
         output,
     }))
 }
@@ -404,7 +465,7 @@ mod tests {
             [Strategy::PerTurn, Strategy::Shared, Strategy::SharedEvict]
         );
         assert_eq!(run.plans[0].turns, 5);
-        assert_eq!(run.codex, PathBuf::from("/path with spaces/codex"));
+        assert_eq!(run.binary, PathBuf::from("/path with spaces/codex"));
         assert_eq!(run.output, Some(PathBuf::from("out dir")));
         for s in Strategy::LIFECYCLE {
             assert_eq!(serde_json::to_value(s).unwrap(), s.name());

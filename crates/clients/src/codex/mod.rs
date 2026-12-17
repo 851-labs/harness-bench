@@ -4,8 +4,7 @@
 mod batch;
 mod wire;
 mod workload;
-pub use batch::{Outcome, Turn};
-pub use workload::{Failure, Fault, ToolCall};
+use crate::{Reply, ToolCall};
 
 use std::path::Path;
 use std::process::Stdio;
@@ -19,16 +18,6 @@ use wire::{Frame, Wire};
 pub struct Client {
     child: Child,
     wire: Wire<ChildStdout, ChildStdin>,
-}
-
-#[derive(Debug)]
-pub struct Reply {
-    pub text: String,
-    pub first_at: Instant,
-    pub last_at: Instant,
-    pub deltas: usize,
-    pub tool_ms: Option<f64>,
-    pub completed_at: Instant,
 }
 
 impl Client {

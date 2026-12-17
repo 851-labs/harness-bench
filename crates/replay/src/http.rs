@@ -1,4 +1,4 @@
-//! A deliberately small loopback endpoint. Codex sends one length-delimited
+//! A deliberately small loopback endpoint. Clients send one length-delimited
 //! POST per request. Each event stream gets an independent connection.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -6,6 +6,7 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::Api;
 use serde_json::Value;
 
 const MAX_HEADER: u64 = 32 * 1024;
@@ -16,15 +17,22 @@ fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
-fn request(mut reader: impl BufRead) -> io::Result<Value> {
+fn request(mut reader: impl BufRead, api: Api) -> io::Result<Value> {
     let mut headers = (&mut reader).take(MAX_HEADER);
     let mut line = String::new();
     headers.read_line(&mut line)?;
-    if !matches!(
-        line.trim_end(),
-        "POST /v1/responses HTTP/1.1" | "POST /responses HTTP/1.1"
-    ) {
-        return Err(invalid("expected POST /v1/responses"));
+    let allowed = match api {
+        Api::Responses => matches!(
+            line.trim_end(),
+            "POST /v1/responses HTTP/1.1" | "POST /responses HTTP/1.1"
+        ),
+        Api::Claude | Api::OpenCode => matches!(
+            line.trim_end(),
+            "POST /v1/messages HTTP/1.1" | "POST /v1/messages?beta=true HTTP/1.1"
+        ),
+    };
+    if !allowed {
+        return Err(invalid("unexpected replay endpoint"));
     }
 
     let mut length = None;
@@ -106,12 +114,13 @@ fn wait_for_close(socket: &TcpStream, stop: &AtomicBool) -> io::Result<()> {
 pub fn serve(
     mut socket: TcpStream,
     stop: &AtomicBool,
+    api: Api,
     respond: impl FnOnce(&Value) -> Option<Response>,
 ) -> io::Result<()> {
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
     socket.set_nodelay(true)?;
-    let result = request(BufReader::new(&socket)).and_then(|body| {
+    let result = request(BufReader::new(&socket), api).and_then(|body| {
         respond(&body).ok_or_else(|| invalid("unexpected replay request or thread history"))
     });
     let response = match result {
@@ -147,7 +156,9 @@ pub fn serve(
     // chunk does not accumulate throughout the stream.
     let mut due = Instant::now() + Duration::from_millis(response.first_ms);
     for event in response.data.split_inclusive("\n\n") {
-        let delta = event.starts_with("event: response.output_text.delta\n");
+        let delta = event.starts_with("event: response.output_text.delta\n")
+            || (event.starts_with("event: content_block_delta\n")
+                && event.contains("\"type\":\"text_delta\""));
         if delta {
             wait_until(due, stop)?;
             due += Duration::from_millis(response.chunk_ms);
@@ -166,7 +177,10 @@ mod tests {
     #[test]
     fn reads_only_the_requested_payload() {
         let body = b"POST /v1/responses HTTP/1.1\r\ncontent-length: 2\r\n\r\n{}ignored";
-        assert_eq!(request(&body[..]).unwrap(), serde_json::json!({}));
+        assert_eq!(
+            request(&body[..], Api::Responses).unwrap(),
+            serde_json::json!({})
+        );
     }
 
     #[test]
@@ -179,7 +193,10 @@ mod tests {
             "Content-Length: 3",
         ] {
             let data = format!("POST /v1/responses HTTP/1.1\r\n{header}\r\n\r\n{{}}");
-            assert!(request(data.as_bytes()).is_err(), "{header}");
+            assert!(
+                request(data.as_bytes(), Api::Responses).is_err(),
+                "{header}"
+            );
         }
     }
 
@@ -194,7 +211,7 @@ mod tests {
                 "x".repeat(MAX_HEADER as usize)
             ),
         ] {
-            assert!(request(data.as_bytes()).is_err());
+            assert!(request(data.as_bytes(), Api::Responses).is_err());
         }
     }
 }

@@ -1,19 +1,10 @@
 //! Validation for controlled tools and deliberately failed disposable turns.
 
-use std::time::Instant;
-
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 use super::Client;
-
-pub struct ToolCall {
-    pub server: Option<&'static str>,
-    pub name: &'static str,
-    pub id: String,
-    pub arguments: Value,
-    pub result: String,
-}
+use crate::{Failure, Fault, ToolCall};
 
 impl ToolCall {
     pub(super) fn validate_request(&self, params: &Value, thread: &str, turn: &str) -> Result<()> {
@@ -69,16 +60,6 @@ impl ToolCall {
             .filter(|ms| *ms >= 0.)
             .context("missing tool duration")
     }
-}
-
-pub enum Fault<'a> {
-    Provider(&'a str),
-    Disconnect(&'a str),
-}
-
-pub struct Failure {
-    pub detected_at: Instant,
-    pub completed_at: Instant,
 }
 
 impl Client {

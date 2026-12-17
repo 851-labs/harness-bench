@@ -26,10 +26,10 @@ dependencies = [
 
 [[package]]
 name = "harness-bench"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
- "harness-bench-codex",
+ "harness-bench-clients",
  "harness-bench-replay",
  "libc",
  "serde",
@@ -38,17 +38,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-bench-codex"
-version = "0.4.0"
+name = "harness-bench-clients"
+version = "0.5.0"
 dependencies = [
  "anyhow",
+ "libc",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "harness-bench-replay"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde_json",
 ]
