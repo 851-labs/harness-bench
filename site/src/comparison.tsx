@@ -29,10 +29,6 @@ function MetricName({ data }: { data: Measurement }) {
   );
 }
 
-function Value({ text, unit }: { text: string; unit: string }) {
-  return <span className="reading">{text}<span className="unit"> {unit}</span></span>;
-}
-
 function Agent({ entry }: { entry: Entry }) {
   return (
     <span className={"agent " + entry.plan.harness}>
@@ -42,24 +38,35 @@ function Agent({ entry }: { entry: Entry }) {
   );
 }
 
-type ReadingProps = { data: Measurement; index: number; strategy: string };
+type ValueCellProps = {
+  data: Measurement;
+  harness: string;
+  value: number | undefined;
+  max?: number;
+  best?: string | null;
+};
 
-function Reading({ data, index, strategy }: ReadingProps) {
-  const { harness, values, best } = data.series[index];
-  const value = values.get(strategy);
+function ValueCell({ data, harness, value, max = data.max, best }: ValueCellProps) {
   if (value == null) return <td className="missing" aria-label="Not measured">—</td>;
   const text = format(value);
   const winner = text === best;
-  const width = data.max > 0 ? 100 * value / data.max : 0;
+  const width = max > 0 ? 100 * value / max : 0;
   return (
     <td className={harness + (winner ? " best" : "")}>
       <svg className="bar" aria-hidden="true" width="100%" height="100%">
         <rect width={width + "%"} height="100%" />
       </svg>
       {winner && <span className="sr">{data.higher ? "Highest" : "Lowest"} for {harnesses[harness]}. </span>}
-      <Value text={text} unit={data.unit} />
+      <span className="reading">{text}<span className="unit"> {data.unit}</span></span>
     </td>
   );
+}
+
+type ReadingProps = { data: Measurement; index: number; strategy: string };
+
+function Reading({ data, index, strategy }: ReadingProps) {
+  const { harness, values, best } = data.series[index];
+  return <ValueCell data={data} harness={harness} value={values.get(strategy)} best={best} />;
 }
 
 function Caveat({ group }: { group: Group }) {
@@ -119,4 +126,4 @@ function Comparison({ group, metric }: { group: Group; metric: Metric }) {
   );
 }
 
-export { Agent, Caveat, Comparison, MetricName, Reading, Value };
+export { Agent, Caveat, Comparison, MetricName, Reading, ValueCell };

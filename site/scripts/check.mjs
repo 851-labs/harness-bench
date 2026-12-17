@@ -50,6 +50,7 @@ for (const path of pages) {
   }
   assert(html.includes("<tbody><tr>"), "No results in " + path);
   const measured = [...html.matchAll(/<td\b(?! class="missing")/g)].length;
+  assert.equal((html.match(/<td [^>]*><svg class="bar"/g) || []).length, measured, "Missing cell fill in " + path);
   assert.equal(values(html).length, measured, "Missing value or inline unit in " + path);
   assert.equal((html.match(/class="unit"/g) || []).length, measured, "Extra unit outside measurements in " + path);
   const header = html.match(/<header>.*?<\/header>/s)?.[0] || "";

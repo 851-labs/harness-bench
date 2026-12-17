@@ -120,9 +120,6 @@ nav.scenarios a:hover, .back:hover { text-decoration: underline; text-underline-
 .scenarios th a::after { content: ""; position: absolute; inset: 0; z-index: 1; }
 .scenarios th a > span:first-child { color: var(--accent); }
 .scenarios th a > span + span { font-size: .75rem; color: var(--muted); font-weight: 440; }
-.scenarios td div { display: grid; grid-template-columns: minmax(0, 1fr) 5rem; gap: .375rem; align-items: center; }
-.scenarios rect { fill: var(--agent); }
-.scenarios svg { background: var(--soft); }
 .scenarios tbody tr:hover th a > span:first-child { color: var(--accent); }
 .scenarios + article, article + article { margin-top: 1.375rem; }
 article .group-heading { margin-bottom: .625rem; }
@@ -207,8 +204,6 @@ code { font: .8125rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .detail :is(th, td) { padding-inline: .625rem; }
 }
 @media (max-width: 46rem) {
-  .scenarios td div { grid-template-columns: minmax(0, 1fr); gap: .1875rem; }
-  .scenarios td svg { grid-row: 2; height: .3125rem; }
   .wide { display: none; }
   .narrow { display: block; }
   .narrow thead th:first-child { width: 32%; }

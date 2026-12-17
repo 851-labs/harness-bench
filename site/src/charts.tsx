@@ -1,6 +1,6 @@
 import { anchor, format, groups, harnesses, measure, metrics, strategies, strategyKeys, suites } from "./benchmarks";
 import type { Group, Metric } from "./benchmarks";
-import { MetricName, Value } from "./comparison";
+import { MetricName, ValueCell } from "./comparison";
 import { Arrow } from "./navigation";
 
 type Chart = { group: Group; metric: Metric };
@@ -81,18 +81,9 @@ function Scenarios({ cases }: { cases: Group[] }) {
                     <span><MetricName data={data} /></span>
                   </a>
                 </th>
-                {values.map((v, i) => v == null
-                  ? <td key={agents[i]} className="missing" aria-label="Not measured">—</td>
-                  : (
-                    <td key={agents[i]} className={agents[i]}>
-                      <div>
-                        <svg width="100%" height="8" aria-hidden="true">
-                          <rect width={(max ? v / max * 100 : 0) + "%"} height="8" />
-                        </svg>
-                        <Value text={format(v)} unit={data.unit} />
-                      </div>
-                    </td>
-                  ))}
+                {agents.map((harness, i) => (
+                  <ValueCell key={harness} data={data} harness={harness} value={values[i]} max={max} />
+                ))}
               </tr>
             );
           })}
