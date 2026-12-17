@@ -46,7 +46,18 @@ for (const path of pages) {
   const measured = [...html.matchAll(/<td\b(?! class="missing")/g)].length;
   assert.equal(values(html).length, measured, "Missing value or inline unit in " + path);
   assert.equal((html.match(/class="unit"/g) || []).length, measured, "Extra unit outside measurements in " + path);
-  assert(html.includes("<code>harness-bench run "), "Missing reproduction command in " + path);
+  const header = html.match(/<header>.*?<\/header>/s)?.[0] || "";
+  assert(header.includes('/docs/publishing.md#reproduce-the-baseline">Reproduce results'), "Missing reproduction guide in " + path);
+  assert.equal((html.match(/Reproduce results/g) || []).length, 1, "Duplicate reproduction guide in " + path);
+  assert(!/Memory includes |Run this benchmark|Reproduce all results/.test(html), "Unexpected disclosure in " + path);
+  if (path === "index.html") {
+    assert(!html.includes("<code>harness-bench run "), "Keep commands on individual comparisons");
+  } else {
+    const agents = [...html.matchAll(/class="agent ([^"]+)"/g)].map(m => m[1]);
+    const commands = [...html.matchAll(/<code>harness-bench run --harness (\S+) /g)].map(m => m[1]);
+    assert(agents.length > 0, "No agents in " + path);
+    assert.deepEqual(commands, agents, "Expected one reproduction command per agent in " + path);
+  }
   assert(!/<script>|NaN|undefined|Infinity|<a [^>]*href="\/benchmarks\.json"/.test(html), "Unexpected output in " + path);
   assert(!html.includes("<strong>Bold</strong>") && !html.includes("class=\"picker\""), "Unexpected legend or menu in " + path);
   for (const [, href] of html.matchAll(/(?:href|src)="([/#][^"]*)"/g)) {

@@ -24,7 +24,7 @@ The threshold applies when the planned gap is at least the threshold. The time n
 
 ## Measurements
 
-`idle.jsonl` records memory, loaded threads, server count and cumulative process CPU milliseconds at the endpoints, on the configured sampling interval and around a release. Use `case_id`, `strategy` and `repeat` to join to `trials.jsonl` and `samples.jsonl`.
+`idle.jsonl` records memory, loaded threads, server count and cumulative process CPU milliseconds at the endpoints, on the configured sampling interval and around a release. See [which processes count toward memory and CPU](methodology.md#harnesses). Use `case_id`, `strategy` and `repeat` to join to `trials.jsonl` and `samples.jsonl`.
 
 - **First** measures time to the first text of the first returning prompt. **Return** pools all returning prompts. Both show medians in milliseconds. The p95 column needs 20 returning prompts.
 - **Idle MiB** is the median footprint at the end of the idle window before waking. **MiB·s** integrates the last observed memory until each next sample, including any maintenance overrun.

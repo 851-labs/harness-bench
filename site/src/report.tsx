@@ -1,8 +1,8 @@
 import { anchor, groups, href, measure, strategies, strategyKeys, suites } from "./benchmarks";
 import type { Group, Measurement } from "./benchmarks";
 import { OverviewChart, Scenarios, overviewCharts } from "./charts";
-import { Agent, Caveat, MetricName, Reading, Reproduce } from "./comparison";
-import { Arrow, Header, Sections, machine, repo, settings } from "./navigation";
+import { Agent, Caveat, MetricName, Reading } from "./comparison";
+import { Header, Sections, machine, settings } from "./navigation";
 
 function MetricLink({ group, data }: { group: Group; data: Measurement }) {
   return (
@@ -102,10 +102,7 @@ function Plan({ group, separate, showMachine }: { group: Group; separate: boolea
       <WideTable {...props} />
       <NarrowTable {...props} />
       <Caveat group={group} />
-      <div className="group-footer">
-        <Reproduce entries={group.entries} />
-        {showMachine && <span className="meta">{machine(group.entries)}</span>}
-      </div>
+      {showMachine && <p className="meta">{machine(group.entries)}</p>}
     </article>
   );
 }
@@ -152,7 +149,7 @@ function Report() {
         const cases = groups.filter(g => g.plan.suite === suite);
         return cases.length > 0 && <Suite key={suite} suite={suite} cases={cases} showMachine={!charts.length || !platform} />;
       })}
-      <footer><a href="#">Back to top ↑</a><a href={repo + "/blob/main/docs/publishing.md"}>Reproduce all results <Arrow /></a></footer>
+      <footer><a href="#">Back to top ↑</a></footer>
     </main>
   );
 }

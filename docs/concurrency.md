@@ -29,6 +29,6 @@ Widths above one default to all supported scenarios. Width one defaults to stead
 - **Peers** reports the median first-text time for the other sessions in the targeted wave. **Ahead** counts how many of them completed before session 1. A high count is useful evidence in the delayed scenario. The wave barrier itself still delays the next wave.
 - **Peak** counts overlapping replay connections. Cancellation and crash can briefly keep a connection open during teardown.
 - **Cancel** measures milliseconds from interrupt submission to interrupted completion. **Recover** measures milliseconds from the kill request until first text from the replacement server. Both are medians across trials.
-- **Max MiB** uses samples taken at the end of each wave, including the same workers as the [lifecycle suite](methodology.md#timing-and-memory). The recorded loaded thread count refers to measured conversations.
+- **Max MiB** uses samples taken at the end of each wave across the [processes measured for each harness](methodology.md#harnesses). The recorded loaded thread count refers to measured conversations.
 
 The `parallel` object in `trials.jsonl` records setup, wave membership, elapsed times, interruptions and replacement PIDs. Join successful turns in `samples.jsonl` using case, repetition, strategy and wave. The extra crash probe appears in replay counters only. Starting with v0.3, shell snapshots are disabled on every Codex server to prevent asynchronous shell setup in the temporary workspaces.

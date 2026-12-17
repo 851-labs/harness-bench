@@ -6,11 +6,13 @@ The opening charts use one worker per session. In each scenario summary, compare
 
 ## Reproduce the baseline
 
-Install the native Codex, Claude Code and OpenCode v2 CLIs. From the repository root, run the [collection script](../scripts/measure.sh) on an otherwise idle machine. Choose a new directory each time.
+To reproduce one comparison, select a metric name in the [report](https://harness-bench.851.workers.dev/) and copy the command for your agent under **Run locally**. Match the CLI version in the table and run one command at a time on an idle machine.
+
+For the full baseline, install [Rust, Cargo and all three native CLIs](../README.md#quick-start). From the repository root, run the [collection script](../scripts/measure.sh) with a new results directory.
 
 ```sh
 sh scripts/measure.sh results/baseline
-target/release/harness-bench export --output site/benchmarks.json results/baseline/*
+target/release/harness-bench export --output results/baseline.json results/baseline/*
 ```
 
 The script runs each harness separately in release mode. The initial snapshot was measured on a single Apple M4 Max running macOS on arm64. All cases use four sessions, two workspaces and three prompts per conversation.
@@ -22,7 +24,7 @@ The script runs each harness separately in release mode. The initial snapshot wa
 | Concurrency | Three repetitions. Four simultaneous turns with a 50 ms replay delay |
 | Workloads | Three repetitions. One worker per session across harnesses |
 
-Use the CLI version, transport, replay engine and process scope printed under **Run this benchmark** to interpret differences. The results describe this host and the selected workload. Thread caching, workspace contents, operating systems and live provider latency can change the tradeoffs. See [methodology](methodology.md).
+See [Methodology](methodology.md#harnesses) for each agent's transport, replay engine and measured processes. The results describe this host and the selected workload. Thread caching, workspace contents, operating systems and live provider latency can change the tradeoffs.
 
 ## Publish a smaller set
 
@@ -42,7 +44,7 @@ The public file includes timestamps, platform, versions, run parameters and grou
 
 ## Preview and publish
 
-Use Node.js 24 and npm from the [site directory](../site/). The benchmark itself only needs Rust and the CLIs you measure.
+To preview your full baseline, copy `results/baseline.json` to `site/benchmarks.json`. Use Node.js 24 and npm from the [site directory](../site/). The benchmark itself only needs Rust and the CLIs you measure.
 
 ```sh
 cd site
@@ -50,7 +52,7 @@ npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. To preview production files, run `npm run build` followed by `npm run preview`. The build typechecks the site, compares the desktop and mobile readings with the individual pages, and checks local links, section anchors and the presence of reproduction commands.
+Open the local URL printed by Vite. To preview production files, run `npm run build` followed by `npm run preview`. The build typechecks the site, compares the desktop and mobile readings with the individual pages, and checks local links, section anchors and one command per agent on each metric page.
 
 Review the export and commit `site/benchmarks.json`. Push to `main` to publish it. The ignored `results/` directory stays local.
 

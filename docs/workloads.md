@@ -8,7 +8,7 @@ harness-bench run --suite workloads --scenario tool,mcp --strategy shared,shared
 harness-bench run --suite workloads --scenario provider-error,disconnect
 ```
 
-Codex supports all seven scenarios. Both additional harnesses support text, stream, long-context and MCP. OpenCode also supports provider-error. The default strategy is shared for Codex and OpenCode and per-session for Claude Code. Use `--strategy per-session` for the common policy used in the published workload results. Serial turn timings include process and thread setup as in the [lifecycle suite](methodology.md).
+Codex supports all seven scenarios. Both additional harnesses support text, stream, long-context and MCP. OpenCode also supports provider-error. The default strategy is shared for Codex and OpenCode and per-session for Claude Code. Use `--strategy per-session` for the common policy used in the published workload results. Serial turn timings include process and thread setup as in the [lifecycle suite](methodology.md#execution). See [harnesses](methodology.md#harnesses) for the transport, replay engine and processes measured for each agent.
 
 | Scenario | Behavior |
 | --- | --- |

@@ -1,8 +1,22 @@
-# Lifecycle benchmark methodology
+# Benchmark methodology
 
-The question for the lifecycle suite is how process placement and thread retention affect a sequence of short conversations. Each harness uses its native session protocol with a common fixture generator and clock. Run on an otherwise idle machine. Use the release build and keep the binary versions and workload fixed when comparing results.
+Each harness uses its native session protocol with a common fixture generator and clock. Run on an otherwise idle machine. Use the release build and keep the binary versions and workload fixed when comparing results.
+
+## Harnesses
+
+All four suites use the same transports and local replay engines. Each worker includes the processes listed for its agent.
+
+| Agent | Transport | Replay engine | Processes included in memory and CPU |
+| --- | --- | --- | --- |
+| Codex | `app-server` over stdio | `rust-responses-v3` | Codex app-server |
+| Claude Code | Bidirectional `stream-json` | `rust-messages-v1` | Claude Code CLI |
+| OpenCode v2 | `acp` over stdio | `rust-messages-v1` | ACP client and private server |
+
+The runner excludes itself, the replay thread and MCP helpers. If it cannot identify the OpenCode client's private server unambiguously, it reports a missing measurement. Use native binaries to avoid measuring launcher scripts.
 
 ## Execution
+
+The lifecycle suite measures how process placement and thread retention affect a sequence of short conversations. See [idle](idle.md), [concurrency](concurrency.md) and [workloads](workloads.md) for the other suites.
 
 A **trial** is one strategy running the whole workload once. Each repetition visits all selected strategies. The first strategy moves to the end on each repetition. Use a repeat count divisible by the number of strategies for a balanced ordering. The runner does not flush filesystem caches. The first launch is a new process, and can have warm files in the OS cache.
 
@@ -58,7 +72,7 @@ For memory, the runner takes the maximum observed before or after release in eac
 - Linux sums `VmRSS` from `/proc/<pid>/status`. This can count shared pages multiple times.
 - Missing readings appear as null in JSON and a dash in the table. An empty set of processes contributes zero.
 
-One worker is a Codex app-server, a Claude Code process, or an OpenCode ACP client with its private server. The `servers` count is the number of such workers. OpenCode memory and CPU include its direct server child. An ambiguous child layout produces missing measurements. The runner, replay thread and MCP helpers are excluded. Use native binaries to avoid measuring launcher scripts.
+The `servers` count is the number of [workers](#harnesses). The OpenCode client and its direct server child count as one worker.
 
 ## Validation and isolation
 

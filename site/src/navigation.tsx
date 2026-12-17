@@ -37,6 +37,7 @@ function Header({ suite = "lifecycle" }: { suite?: string }) {
       <a className="wordmark" href="/"><img src="/mark.svg" width="25" height="25" alt="" />harness-bench</a>
       <nav className="project" aria-label="Project">
         <a href={repo + "/blob/main/docs/" + doc + ".md"}>Methodology <Arrow /></a>
+        <a href={repo + "/blob/main/docs/publishing.md#reproduce-the-baseline"}>Reproduce results <Arrow /></a>
         <a href={repo}>GitHub <Arrow /></a>
       </nav>
     </header>

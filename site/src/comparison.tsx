@@ -2,30 +2,21 @@ import { anchor, command, format, harnesses, measure, strategies, strategyKeys, 
 import type { Entry, Group, Measurement, Metric } from "./benchmarks";
 import { Header, machine, repo, settings } from "./navigation";
 
-function Reproduce({ entries }: { entries: Entry[] }) {
+function Commands({ entries }: { entries: Entry[] }) {
   return (
-    <details className="reproduce">
-      <summary>
-        <svg className="icon" width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
-          <path d="m3 4 5 5-5 5m6 0h6" />
-        </svg>
-        Run this benchmark
-        <svg className="icon chevron" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="m4 6 4 4 4-4" />
-        </svg>
-      </summary>
+    <section className="commands">
+      <h2>Run locally</h2>
       <p>
         Install <a href={repo + "#quick-start"}>harness-bench</a> and the CLI you want to measure.
         Run one command at a time on an idle machine.
       </p>
       {entries.map(({ run, plan }) => (
         <section key={plan.harness}>
-          <h4>{harnesses[plan.harness]} {run.summary.harness_version}</h4>
-          <p>{run.transport} · {run.replay}. Memory includes {run.memory_scope}.</p>
+          <h3>{harnesses[plan.harness]} {run.summary.harness_version}</h3>
           <pre><code>{command(plan)}</code></pre>
         </section>
       ))}
-    </details>
+    </section>
   );
 }
 
@@ -123,9 +114,9 @@ function Comparison({ group, metric }: { group: Group; metric: Metric }) {
         <span className="machine">{machine(entries)}</span>
       </div>
       <Caveat group={group} />
-      <Reproduce entries={entries} />
+      <Commands entries={entries} />
     </main>
   );
 }
 
-export { Agent, Caveat, Comparison, MetricName, Reading, Reproduce, Value };
+export { Agent, Caveat, Comparison, MetricName, Reading, Value };
