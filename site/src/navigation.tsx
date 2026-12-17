@@ -46,15 +46,11 @@ function Header({ suite = "lifecycle" }: { suite?: string }) {
 
 function Sections({ overview }: { overview: boolean }) {
   const links = Object.entries(suites).filter(([key]) => groups.some(g => g.plan.suite === key));
-  const hasRate = groups.some(g => g.metrics.includes("rate"));
   return (
-    <div className="directory">
-      <nav className="sections" aria-label="Report sections">
-        {overview && <a href="#overview">Overview</a>}
-        {links.map(([id, label]) => <a key={id} href={"#" + id}>{label}</a>)}
-      </nav>
-      <p className="guide">Lower is better{hasRate && " except for throughput"}.</p>
-    </div>
+    <nav className="sections" aria-label="Report sections">
+      {overview && <a href="#overview">Overview</a>}
+      {links.map(([id, label]) => <a key={id} href={"#" + id}>{label}</a>)}
+    </nav>
   );
 }
 

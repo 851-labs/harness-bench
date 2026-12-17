@@ -69,23 +69,19 @@ header, .group-heading { display: flex; justify-content: space-between; align-it
 .project a, footer a { display: inline-flex; align-items: center; gap: .1875rem; padding-block: .375rem; }
 .project .icon { color: var(--muted); }
 .project a:hover, footer a:hover, .suite :is(h2, h3) a:hover { color: var(--accent); }
-.directory {
+.sections {
   position: sticky;
   top: 0;
   z-index: 3;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  gap: 1.625rem;
   margin: 1rem 0 1.25rem;
   background: var(--paper);
   border-bottom: 1px solid var(--border);
   color: var(--muted);
 }
-.sections { gap: 1.625rem; }
 .sections a { display: flex; align-items: center; min-height: var(--nav-height); margin-bottom: -1px; border-bottom: 2px solid transparent; }
 .sections a:hover { color: var(--ink); border-color: var(--border); }
 .sections [aria-current] { font-weight: 630; color: var(--ink); border-color: var(--ink); }
-.guide { font-size: .75rem; color: var(--muted); }
 .meta, .notes { font-size: .75rem; color: var(--muted); }
 .meta { font-variant-numeric: tabular-nums; }
 
@@ -222,19 +218,12 @@ code { font: .8125rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .narrow tbody :is(th, td) { padding-block: .375rem; }
 }
 @media (max-width: 43rem) {
-  .directory { display: contents; }
   .sections {
-    position: sticky;
-    top: 0;
-    z-index: 3;
-    background: var(--paper);
-    margin-top: .75rem;
-    border-bottom: 1px solid var(--border);
+    margin: .75rem 0 1rem;
     justify-content: space-between;
     gap: .375rem;
     font-size: .8125rem;
   }
-  .guide { margin: .625rem 0 1rem; }
   .charts { grid-template-columns: 1fr; }
   .chart { padding: .75rem .875rem; }
   .chart h3 { font-size: .875rem; }
