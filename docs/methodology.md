@@ -26,7 +26,7 @@ Each trial starts a Rust worker thread on a fresh `127.0.0.1` port before timing
 
 In the default case each session repeats a single prompt such as `replay:harness-bench-0003`. The prompt omits the turn number. The server reconstructs it from the transcript, checks each earlier answer against the session and its position, and checks that the next turn matches its own request count. For example, the second request must carry the first reply, `harness-bench session=0003 turn=0001`. A fresh thread with a missing history cannot pass as a resume.
 
-The manifest identifies this implementation as `rust-responses-v3`. Local HTTP and stream handling are inside the timed part of a turn. Compare results within one replay version. Earlier Bun/ADEMark and Rust versions used different HTTP handling or replay features.
+The manifest identifies the replay engine as `rust-responses-v3`. Turn timings include local HTTP and stream handling, so compare runs that use the same replay engine version.
 
 ## Timing and memory
 

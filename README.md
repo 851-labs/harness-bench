@@ -87,8 +87,6 @@ cargo tree --workspace --locked --depth 1
 
 The workspace uses `serde` and `serde_json` for records and messages, `tokio` for child processes, timeouts and cancellation, `anyhow` for error context and `libc` for resource measurements on macOS and Linux. Replay uses the standard library and `serde_json`.
 
-The [ADEMark replay server](https://github.com/zqkra/ademark/tree/eb03592b4bd622a1a50d0f75c0cb9a7fd17ea2e6/bench/replay) inspired this approach. This project implements its own workload and measures the harness independently of any desktop application.
-
 ## License
 
 [MIT](LICENSE) © 2026 851 Labs.
