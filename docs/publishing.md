@@ -58,6 +58,6 @@ Review the export and commit `site/benchmarks.json`. Push to `main` to publish i
 
 ## Cloudflare deployment
 
-[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/) connects the `harness-bench` Worker to `851-labs/harness-bench`. Each push to `main` runs `npm run build` followed by `npm run deploy` from `site/`. Preview builds are disabled. The [Worker configuration](../site/wrangler.jsonc) publishes only `site/dist/client`. Deployments use the checked-in export and never launch an agent.
+[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/) connects the `harness-bench` Worker to [`851-labs/lil-harness-kit`](https://github.com/851-labs/lil-harness-kit). Each push to `main` runs `npm run build` followed by `npm run deploy` from `site/`. Preview builds are disabled. The [Worker configuration](../site/wrangler.jsonc) publishes only `site/dist/client`. Deployments use the checked-in export and never launch an agent.
 
 The connection lives in Cloudflare under **Settings → Builds**. To reproduce a deployment manually, run the same two npm commands from `site/` after `npm ci` with an authenticated Wrangler session.

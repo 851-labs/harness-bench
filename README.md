@@ -1,8 +1,8 @@
-# harness-bench
+# lil-harness-kit
 
 [View benchmarks](https://harness-bench.851.workers.dev/) · [Methodology](docs/methodology.md) · [Publish results](docs/publishing.md)
 
-Compare how **Codex, Claude Code and OpenCode** use time and memory as you start processes, reuse sessions, handle concurrent prompts and recover from failures. A local Rust server checks the entire conversation and streams deterministic replies. No model account, API key, external server or JavaScript runtime is required by the benchmark.
+This Rust workspace includes clients for **Codex, Claude Code and OpenCode**, a local replay server and the `harness-bench` CLI. Use the CLI to compare time and memory use as you start processes, reuse sessions, handle concurrent prompts and recover from failures. The server checks the entire conversation and streams deterministic replies. No model account, API key, external server or JavaScript runtime is required by the benchmark.
 
 ## Quick start
 

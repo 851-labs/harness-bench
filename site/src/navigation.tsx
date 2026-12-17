@@ -1,7 +1,7 @@
 import { groups, plural, strategies, strategyKeys, suites } from "./benchmarks";
 import type { Entry, Group } from "./benchmarks";
 
-const repo = "https://github.com/851-labs/harness-bench";
+const repo = "https://github.com/851-labs/lil-harness-kit";
 const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 
 function machine(entries: Entry[]) {
