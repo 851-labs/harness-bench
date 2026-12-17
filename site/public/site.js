@@ -1,13 +1,15 @@
 // The links work natively. Track the visible section when scrolling, too.
-const sections = [...document.querySelectorAll(".sections a")].map(link => ({
-  link, target: document.getElementById(link.hash.slice(1)),
+const sections = [...document.querySelectorAll(".sections a")].map((link) => ({
+  link,
+  target: document.getElementById(link.hash.slice(1)),
 }));
 if (sections.length) {
   let active;
   function updateSection() {
     // Use the same landing position as native fragment links, including on phones.
     const boundary = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 2;
-    const current = sections.findLast(s => s.target.getBoundingClientRect().top <= boundary) || sections[0];
+    const current =
+      sections.findLast((s) => s.target.getBoundingClientRect().top <= boundary) || sections[0];
     if (current === active) return;
     active?.link.removeAttribute("aria-current");
     current.link.setAttribute("aria-current", "location");
@@ -31,7 +33,9 @@ for (const code of document.querySelectorAll("pre code")) {
       selection.selectAllChildren(code);
       button.textContent = "Selected";
     }
-    setTimeout(() => { button.textContent = "Copy command"; }, 1600);
+    setTimeout(() => {
+      button.textContent = "Copy command";
+    }, 1600);
   };
   code.parentElement.after(button);
 }

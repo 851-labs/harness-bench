@@ -6,19 +6,28 @@ const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "
 
 function machine(entries: Entry[]) {
   const { os, arch } = entries[0].run;
-  const dates = [...new Set(entries.map(e => date.format(e.run.started_unix_ms)))];
-  return (os === "macos" ? "macOS" : os) + " " + (arch === "aarch64" ? "arm64" : arch)
-    + " · " + dates.join(" – ");
+  const dates = [...new Set(entries.map((e) => date.format(e.run.started_unix_ms)))];
+  return (
+    (os === "macos" ? "macOS" : os) +
+    " " +
+    (arch === "aarch64" ? "arm64" : arch) +
+    " · " +
+    dates.join(" – ")
+  );
 }
 
 function settings(group: Group) {
   const { plan } = group;
   const keys = strategyKeys(group);
-  const config = [plural(plan.sessions, "session") + " × " + plural(plan.turns, "turn"), plural(plan.repeats, "repeat")];
+  const config = [
+    plural(plan.sessions, "session") + " × " + plural(plan.turns, "turn"),
+    plural(plan.repeats, "repeat"),
+  ];
   if (keys.length === 1) config.unshift(strategies[keys[0]]);
   if (plan.suite === "idle") config.push(plan.idle_ms + " ms idle");
   if (plan.suite === "concurrency") config.push(plan.concurrency + " concurrent");
-  if (plan.history !== "short") config.push(plan.history === "long" ? "128 KiB history" : "16 KiB history");
+  if (plan.history !== "short")
+    config.push(plan.history === "long" ? "128 KiB history" : "16 KiB history");
   return config.join(" · ");
 }
 
@@ -34,22 +43,35 @@ function Header({ suite = "lifecycle" }: { suite?: string }) {
   const doc = suite === "lifecycle" ? "methodology" : suite;
   return (
     <header>
-      <a className="wordmark" href="/"><img src="/mark.svg" width="25" height="25" alt="" />harness-bench</a>
+      <a className="wordmark" href="/">
+        <img src="/mark.svg" width="25" height="25" alt="" />
+        harness-bench
+      </a>
       <nav className="project" aria-label="Project">
-        <a href={repo + "/blob/main/docs/" + doc + ".md"}>Methodology <Arrow /></a>
-        <a href={repo + "/blob/main/docs/publishing.md#reproduce-the-baseline"}>Reproduce results <Arrow /></a>
-        <a href={repo}>GitHub <Arrow /></a>
+        <a href={repo + "/blob/main/docs/" + doc + ".md"}>
+          Methodology <Arrow />
+        </a>
+        <a href={repo + "/blob/main/docs/publishing.md#reproduce-the-baseline"}>
+          Reproduce results <Arrow />
+        </a>
+        <a href={repo}>
+          GitHub <Arrow />
+        </a>
       </nav>
     </header>
   );
 }
 
 function Sections({ overview }: { overview: boolean }) {
-  const links = Object.entries(suites).filter(([key]) => groups.some(g => g.plan.suite === key));
+  const links = Object.entries(suites).filter(([key]) => groups.some((g) => g.plan.suite === key));
   return (
     <nav className="sections" aria-label="Report sections">
       {overview && <a href="#overview">Overview</a>}
-      {links.map(([id, label]) => <a key={id} href={"#" + id}>{label}</a>)}
+      {links.map(([id, label]) => (
+        <a key={id} href={"#" + id}>
+          {label}
+        </a>
+      ))}
     </nav>
   );
 }

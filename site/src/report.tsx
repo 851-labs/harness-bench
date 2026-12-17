@@ -21,21 +21,37 @@ function WideTable({ group, columns, keys, label }: TableProps) {
         <thead>
           <tr>
             <th scope="col">Agent</th>
-            {keys.length > 1 && <th scope="col" className="strategy">Strategy</th>}
-            {columns.map(data => (
-              <th scope="col" key={data.metric}><MetricLink group={group} data={data} /></th>
+            {keys.length > 1 && (
+              <th scope="col" className="strategy">
+                Strategy
+              </th>
+            )}
+            {columns.map((data) => (
+              <th scope="col" key={data.metric}>
+                <MetricLink group={group} data={data} />
+              </th>
             ))}
           </tr>
         </thead>
         {group.entries.map((entry, i) => {
-          const rows = keys.filter(key => entry.plan.strategies.includes(key));
+          const rows = keys.filter((key) => entry.plan.strategies.includes(key));
           return (
             <tbody key={entry.plan.harness}>
               {rows.map((key, index) => (
                 <tr key={key}>
-                  {index === 0 && <th scope="rowgroup" rowSpan={rows.length}><Agent entry={entry} /></th>}
-                  {keys.length > 1 && <th scope="row" className="strategy">{strategies[key]}</th>}
-                  {columns.map(data => <Reading key={data.metric} data={data} index={i} strategy={key} />)}
+                  {index === 0 && (
+                    <th scope="rowgroup" rowSpan={rows.length}>
+                      <Agent entry={entry} />
+                    </th>
+                  )}
+                  {keys.length > 1 && (
+                    <th scope="row" className="strategy">
+                      {strategies[key]}
+                    </th>
+                  )}
+                  {columns.map((data) => (
+                    <Reading key={data.metric} data={data} index={i} strategy={key} />
+                  ))}
                 </tr>
               ))}
             </tbody>
@@ -56,17 +72,27 @@ function NarrowTable({ group, columns, keys, label }: TableProps) {
         <thead>
           <tr>
             <th scope="col">Metric</th>
-            {entries.map(entry => <th scope="col" key={entry.plan.harness}><Agent entry={entry} /></th>)}
+            {entries.map((entry) => (
+              <th scope="col" key={entry.plan.harness}>
+                <Agent entry={entry} />
+              </th>
+            ))}
           </tr>
         </thead>
-        {keys.map(key => (
+        {keys.map((key) => (
           <tbody key={key}>
             {keys.length > 1 && (
-              <tr><th scope="rowgroup" colSpan={entries.length + 1}>{strategies[key]}</th></tr>
+              <tr>
+                <th scope="rowgroup" colSpan={entries.length + 1}>
+                  {strategies[key]}
+                </th>
+              </tr>
             )}
-            {columns.map(data => (
+            {columns.map((data) => (
               <tr key={data.metric}>
-                <th scope="row"><MetricLink group={group} data={data} /></th>
+                <th scope="row">
+                  <MetricLink group={group} data={data} />
+                </th>
                 {entries.map((entry, i) => (
                   <Reading key={entry.plan.harness} data={data} index={i} strategy={key} />
                 ))}
@@ -86,16 +112,26 @@ const introductions: Record<string, string> = {
   workloads: "How streaming, longer prompts, tools and provider failures affect a turn.",
 };
 
-function Plan({ group, separate, showMachine }: { group: Group; separate: boolean; showMachine: boolean }) {
+function Plan({
+  group,
+  separate,
+  showMachine,
+}: {
+  group: Group;
+  separate: boolean;
+  showMachine: boolean;
+}) {
   const keys = strategyKeys(group);
-  const columns = group.metrics.map(metric => measure(group, metric));
+  const columns = group.metrics.map((metric) => measure(group, metric));
   const label = suites[group.plan.suite] + " · " + group.label;
   const props = { group, columns, keys, label };
   return (
     <article id={anchor(group) !== group.plan.suite ? anchor(group) : undefined} aria-label={label}>
       {separate && (
         <div className="group-heading">
-          <h3><a href={"#" + anchor(group)}>{group.label}</a></h3>
+          <h3>
+            <a href={"#" + anchor(group)}>{group.label}</a>
+          </h3>
           <span className="meta">{settings(group)}</span>
         </div>
       )}
@@ -107,17 +143,27 @@ function Plan({ group, separate, showMachine }: { group: Group; separate: boolea
   );
 }
 
-function Suite({ suite, cases, showMachine }: { suite: string; cases: Group[]; showMachine: boolean }) {
+function Suite({
+  suite,
+  cases,
+  showMachine,
+}: {
+  suite: string;
+  cases: Group[];
+  showMachine: boolean;
+}) {
   const separate = cases.length > 1 || cases[0].slug !== suite;
   return (
     <section id={suite} className="suite" aria-label={suites[suite]}>
       <div className="group-heading">
-        <h2><a href={"#" + suite}>{suites[suite]}</a></h2>
+        <h2>
+          <a href={"#" + suite}>{suites[suite]}</a>
+        </h2>
         {!separate && <span className="meta">{settings(cases[0])}</span>}
       </div>
       <p>{introductions[suite]}</p>
       {cases.length > 1 && <Scenarios cases={cases} />}
-      {cases.map(group => (
+      {cases.map((group) => (
         <Plan key={group.slug} group={group} separate={separate} showMachine={showMachine} />
       ))}
     </section>
@@ -126,7 +172,7 @@ function Suite({ suite, cases, showMachine }: { suite: string; cases: Group[]; s
 
 function Report() {
   const charts = overviewCharts();
-  const platforms = new Set(groups.map(g => machine(g.entries)));
+  const platforms = new Set(groups.map((g) => machine(g.entries)));
   const platform = platforms.size === 1 ? machine(groups[0].entries) : "";
   return (
     <main className="report" id={charts.length ? "overview" : undefined}>
@@ -141,15 +187,28 @@ function Report() {
             {platform && <span className="meta">{platform}</span>}
           </div>
           <div className="charts">
-            {charts.map(chart => <OverviewChart key={chart.metric} {...chart} />)}
+            {charts.map((chart) => (
+              <OverviewChart key={chart.metric} {...chart} />
+            ))}
           </div>
         </section>
       )}
-      {Object.keys(suites).map(suite => {
-        const cases = groups.filter(g => g.plan.suite === suite);
-        return cases.length > 0 && <Suite key={suite} suite={suite} cases={cases} showMachine={!charts.length || !platform} />;
+      {Object.keys(suites).map((suite) => {
+        const cases = groups.filter((g) => g.plan.suite === suite);
+        return (
+          cases.length > 0 && (
+            <Suite
+              key={suite}
+              suite={suite}
+              cases={cases}
+              showMachine={!charts.length || !platform}
+            />
+          )
+        );
       })}
-      <footer><a href="#">Back to top ↑</a></footer>
+      <footer>
+        <a href="#">Back to top ↑</a>
+      </footer>
     </main>
   );
 }
