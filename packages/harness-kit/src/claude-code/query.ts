@@ -1,9 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { hasUserMessage, type Transcript } from "./transcript.js"
 import { deadline } from "../core/adapter.js"
 
 interface ClaudeCodeQuery<Q> {
   readonly query: Q
   readonly pid: number | undefined
+  /** Confirm this input was saved before sending a recovery message after a crash. */
+  hasUserMessage(sessionId: string, uuid: string): Promise<boolean>
   /** Wait for the local process, escalating only if graceful shutdown fails. */
   close(): Promise<void>
 }
@@ -24,8 +27,9 @@ type Controls = {
 /** The caller supplies its native SDK query and keeps all controls and message types. */
 function openClaudeCodeQuery<Q extends { close(): void }>(
   options: Controls,
-  open: (spawnClaudeCodeProcess: SpawnClaude) => Q,
+  open: (spawnClaudeCodeProcess: SpawnClaude, recordTranscript: (input: Transcript) => void) => Q,
 ): ClaudeCodeQuery<Q> {
+  let transcript: Transcript | undefined
   let child: ChildProcessWithoutNullStreams | undefined
   let exited: Promise<void> | undefined
   let closing: Promise<void> | undefined
@@ -54,7 +58,9 @@ function openClaudeCodeQuery<Q extends { close(): void }>(
   }
   let runtime: Q
   try {
-    runtime = open(start)
+    runtime = open(start, ({ session_id, transcript_path, agent_id }) => {
+      if (!agent_id) transcript = { session_id, transcript_path }
+    })
   } catch (error) {
     child?.once("error", () => {})
     child?.kill("SIGKILL")
@@ -82,6 +88,7 @@ function openClaudeCodeQuery<Q extends { close(): void }>(
   else signal?.addEventListener("abort", onAbort, { once: true })
   return {
     query: runtime,
+    hasUserMessage: (sessionId, uuid) => hasUserMessage(transcript, sessionId, uuid),
     get pid() {
       return child?.pid
     },

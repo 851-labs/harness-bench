@@ -34,7 +34,7 @@ fn mcp_name(body: &Value, config: Config) -> &'static str {
                 text.starts_with("# Code Mode\n")
                     && text
                         .lines()
-                        .any(|line| line == "- bench (1 tool, none shown)")
+                        .any(|line| matches!(line, "- bench (1 tool, none shown)" | "- bench"))
             })
     };
     if config.api == super::Api::OpenCode
@@ -220,6 +220,17 @@ mod tests {
             "messages":[{"role":"user","content":prompt(1)}]
         });
         assert_eq!(identify(&body, config), Some((1, 1, false)));
+        body["system"][0]["text"] = json!("# Code Mode\n\n- bench\n");
+        assert_eq!(identify(&body, config), Some((1, 1, false)));
+        for decoy in [
+            "# Code Mode\n- bench2",
+            "# Tools\n- bench",
+            "# Code Mode\n- bench extra",
+        ] {
+            let mut invalid = body.clone();
+            invalid["system"][0]["text"] = json!(decoy);
+            assert!(identify(&invalid, config).is_none());
+        }
         let sse = stream(&body, "bench", 1, 1, config, true);
         assert!(sse.contains(r#""name":"execute""#));
         let args = json!({"code":script});

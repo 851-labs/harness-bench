@@ -1,6 +1,6 @@
 # Native clients
 
-These experimental exports are for apps that already own chat state, provider-specific controls and event delivery. The session manager is a simpler starting point for a new app. Choose one owner for each process and its sessions.
+These experimental exports are for apps that already own chat state, provider-specific controls and event delivery. The session manager is a simpler starting point for a new app. To use these helpers with [managed providers](managed-providers.md), return each native handle from your driver and let the manager release it.
 
 ## Codex
 
@@ -67,6 +67,43 @@ try {
 ```
 
 Use one handle per query. The wrapper launches the executable selected by the SDK and waits for its child to exit on close. Aborting the controller closes the query. To interrupt just one turn of a streaming session, use the query's native interrupt method.
+
+### Checking a saved prompt
+
+If your app continues a turn after a crash, give each streaming user message a fresh `uuid`. Pass the trusted CLI's transcript location to Kit through a `UserPromptSubmit` hook.
+
+```ts
+import { query, type Options, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { openClaudeCodeQuery } from "@lil-tech/harness-kit/claude-code"
+
+function openStreamingQuery(options: Options, messages: AsyncIterable<SDKUserMessage>) {
+  return openClaudeCodeQuery(options, (spawnClaudeCodeProcess, recordTranscript) =>
+    query({
+      prompt: messages,
+      options: {
+        ...options,
+        spawnClaudeCodeProcess,
+        hooks: {
+          ...options.hooks,
+          UserPromptSubmit: [
+            ...(options.hooks?.UserPromptSubmit ?? []),
+            {
+              hooks: [
+                async (input) => {
+                  recordTranscript(input)
+                  return {}
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+  )
+}
+```
+
+After a crash, check `await handle.hasUserMessage(sessionId, uuid)` **before** requesting recovery. Kit looks for the exact session and message IDs in complete, top-level user records in the last 4 MiB of the local transcript. Missing hooks, older records, unreadable files and partial writes can all return `false`. End the turn and let the user decide how to proceed in that case. A saved input alone cannot tell you whether a tool already changed an external system.
 
 ## ACP
 

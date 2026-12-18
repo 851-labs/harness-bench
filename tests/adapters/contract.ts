@@ -2,6 +2,7 @@ import {
   createSessionManager,
   type Agent,
   type Harness,
+  type SessionProvider,
   type SessionRef,
   type TurnResult,
 } from "@lil-tech/harness-kit"
@@ -121,4 +122,61 @@ async function protocol() {
   await manager.close()
 }
 
-export { check, managed, protocol }
+interface Chat {
+  context: { profileDir: string }
+  metadata: { model: string }
+  input: { text: string; files: string[] }
+  result: { stopReason: string }
+  event: { type: "text"; delta: string } | { type: "approval"; id: string }
+  controls: { decide(id: string, allow: boolean): Promise<void> }
+}
+
+function createHost(driver: () => SessionProvider<Chat>) {
+  const manager = createSessionManager<Chat>({
+    providers: { example: driver },
+    policies: { example: { strategy: "per-session", maxIdleSessions: 4 } },
+  })
+
+  function open(
+    cwd: string,
+    profileDir: string,
+    scope: string,
+    publish: (event: Chat["event"]) => void,
+    id?: string,
+  ) {
+    return manager.open({
+      agent: "example",
+      cwd,
+      scope,
+      context: { profileDir },
+      ...(id === undefined ? {} : { id }),
+      onEvent: (_metadata, event) => publish(event),
+    })
+  }
+
+  return { manager, open }
+}
+
+async function rich(driver: () => SessionProvider<Chat>) {
+  const host = createHost(driver)
+  const chat = await host.open(".", ".profile", "account-1", (event) => {
+    if (event.type === "text") event.delta.toUpperCase()
+  })
+  const result = await chat.prompt({ text: "test", files: [] })
+  result.stopReason.toLowerCase()
+  await chat.control((controls) => controls.decide("approval", false))
+  // @ts-expect-error Rich prompts must include attachment data.
+  await chat.prompt("wrong")
+  // @ts-expect-error Controls must come from the provider.
+  await chat.control((controls) => controls.steer("wrong"))
+  // @ts-expect-error Each provider connection requires a scope.
+  await host.manager.open({
+    agent: "example",
+    cwd: ".",
+    context: { profileDir: ".profile" },
+    onEvent() {},
+  })
+  await host.manager.close()
+}
+
+export { check, managed, protocol, rich }

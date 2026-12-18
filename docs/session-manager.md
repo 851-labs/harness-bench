@@ -2,6 +2,8 @@
 
 Use `createSessionManager` for an app that returns to the same conversation across requests. The manager opens a native session on the first prompt, keeps it warm within a budget and resumes it after eviction. The [low-level factories](adapters.md) expose the same turns if your app already manages workers and references.
 
+If your app already speaks a native protocol and uses structured input or live controls, see [managed providers](managed-providers.md). Both APIs use the same worker, retention and shutdown mechanisms.
+
 ## One manager per account
 
 Create the manager once at application startup. Each factory must create a fresh harness when called. Supply only the adapters you use. Codex and [ACP](acp.md) need no additional npm packages. Claude Code uses the optional Claude Agent SDK peer. See [installation](../README.md#install).

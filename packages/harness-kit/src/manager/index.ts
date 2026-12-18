@@ -1,7 +1,14 @@
 import { resolve } from "node:path"
-import { HarnessError } from "../core/index.js"
-import { Pool } from "./pool.js"
+import { HarnessError, type Harness } from "../core/index.js"
+import { createPools } from "./pool.js"
+import { manageProviders } from "./providers.js"
+import type {
+  ProviderManagerOptions,
+  ProviderSessionManager,
+  ProviderTypes,
+} from "./provider-types.js"
 import { identity, memoryStore } from "./references.js"
+import { Registry } from "./registry.js"
 import { Conversation } from "./session.js"
 import type {
   AdapterName,
@@ -11,35 +18,36 @@ import type {
   SessionManagerOptions,
 } from "./types.js"
 
+/** Preserve rich input and native controls when embedding existing protocol drivers. */
+function createSessionManager<T extends ProviderTypes>(
+  options: ProviderManagerOptions<T>,
+): ProviderSessionManager<T>
 /** Create one manager per account and trust boundary. Agents are started lazily. */
 function createSessionManager<K extends AdapterName>(
   options: SessionManagerOptions<K>,
-): SessionManager<K> {
+): SessionManager<K>
+function createSessionManager<T extends ProviderTypes>(
+  options: SessionManagerOptions<AdapterName> | ProviderManagerOptions<T>,
+): SessionManager<AdapterName> | ProviderSessionManager<T> {
+  if ("providers" in options) return manageProviders(options)
   const { adapters, policies, onError } = options
-  const pools = new Map<AdapterName, Pool>()
-  for (const name of Object.keys(adapters) as K[]) {
-    if (!name.trim() || typeof adapters[name] !== "function")
-      throw new TypeError(`Invalid adapter: ${name}`)
-    pools.set(name, new Pool(name, adapters[name], policies?.[name]))
-  }
-  if (!pools.size) throw new TypeError("At least one adapter is required")
-  for (const name of Object.keys(policies ?? {})) {
-    if (!pools.has(name as K)) throw new TypeError(`No adapter for policy: ${name}`)
-  }
+  const pools = createPools<Harness>(adapters, policies)
 
   const store = options.store ?? memoryStore()
-  const conversations = new Map<string, Conversation>()
-  let closing: Promise<void> | undefined
+  const registry = new Registry<Conversation>()
+  const conversations = registry.entries
 
-  function session<Name extends K>(options: ManagedSessionOptions<Name>): ManagedSession<Name>
+  function session<Name extends AdapterName>(
+    options: ManagedSessionOptions<Name>,
+  ): ManagedSession<Name>
   function session({
     agent,
     id,
     cwd,
     onPermission,
     onQuestion,
-  }: ManagedSessionOptions<K>): ManagedSession {
-    if (closing) throw new HarnessError("closed", "Session manager closed")
+  }: ManagedSessionOptions<AdapterName>): ManagedSession {
+    registry.check()
     const pool = pools.get(agent)
     if (!pool) throw new TypeError(`No adapter configured for ${agent}`)
     if (typeof id !== "string" || !id.trim() || typeof cwd !== "string" || !cwd.trim())
@@ -68,15 +76,7 @@ function createSessionManager<K extends AdapterName>(
     return conversation.handle
   }
 
-  function close(): Promise<void> {
-    return (closing ??= Promise.allSettled(
-      Array.from(conversations.values(), (handle) => handle.close()),
-    ).then((results) => {
-      for (const result of results) if (result.status === "rejected") throw result.reason
-    }))
-  }
-
-  return { session, close }
+  return { session, close: () => registry.close() }
 }
 
 export { createSessionManager }

@@ -136,7 +136,9 @@ const harness = createGemini()
 
 ## Keep an existing protocol client
 
-If your app already handles native events, approvals and chat storage, you can use the transport helpers directly. These helpers are experimental and require a build from this branch.
+Already have a protocol client with rich prompts, approval replies or steering? Give `createSessionManager` a [typed provider](https://github.com/851-labs/lil-harness-kit/blob/codex/native-adapters/docs/managed-providers.md) to keep those controls while Kit handles worker lifetime, reconnection, idle eviction and recovery. You can also use the transport helpers directly.
+
+These APIs are experimental and require a build from this branch.
 
 - `/codex` provides `createCodexClient` for a framed app-server connection. Use `createCodexPool` to share initialized servers within one account and workspace.
 - `/claude-code` provides `openClaudeCodeQuery` to manage the CLI child while keeping the official SDK query and its controls.

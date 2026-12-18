@@ -43,7 +43,7 @@ try {
   await Bun.write(
     join(dir, "check.ts"),
     `
-      import { createSessionManager, HarnessError, type Harness } from "@lil-tech/harness-kit"
+      import { createSessionManager, createWorkerPool, HarnessError, type Harness, type SessionProvider } from "@lil-tech/harness-kit"
       import { acp, acpStream, initializeAcp } from "@lil-tech/harness-kit/acp"
       import { createCodex, createCodexClient, createCodexPool } from "@lil-tech/harness-kit/codex"
       const pool = createCodexPool()
@@ -57,6 +57,44 @@ try {
       if (!init.response.custom || init.info.protocolVersion !== 1) throw new Error("ACP negotiation failed")
       if (typeof acpStream !== "function") throw new Error("Missing ACP stream")
       if (typeof HarnessError !== "function") throw new Error("Missing HarnessError")
+      interface Native {
+        context: null
+        metadata: string
+        controls: { inspect(): Promise<string> }
+        input: { text: string }
+        result: string
+        event: string
+      }
+      let stopped = 0
+      const servers = createWorkerPool<string>(async () => { stopped++ })
+      const driver: SessionProvider<Native> = {
+        async start(request) {
+          const lease = await servers.acquire("server", async () => "local")
+          return {
+            id: "native",
+            metadata: lease.worker,
+            controls: { inspect: async () => lease.worker },
+            prompt: async (input) => { await request.emit(input.text); return input.text },
+            cancel: async () => ({ runtimeState: "reusable" }),
+            close: lease.release,
+          }
+        },
+        async resume() { throw new Error("Unexpected resume") }
+      }
+      const rich = createSessionManager<Native>({ providers: { cli: () => driver } })
+      const incoming: string[] = []
+      try {
+        const handle = await rich.open({
+          agent: "cli", cwd: ".", scope: "account", context: null,
+          onEvent(_meta, event) { incoming.push(event) }
+        })
+        if (await handle.control((c) => c.inspect()) !== "local") throw new Error("Control failed")
+        await handle.prompt({ text: "ok" })
+        if (incoming.join("") !== "ok") throw new Error("Event delivery failed")
+      } finally {
+        await rich.close()
+      }
+      if (stopped !== 1) throw new Error("Server not drained")
       const client: Harness<"codex"> = createCodex({ env: {} })
       await client.close()
       const manager = createSessionManager({ adapters: {

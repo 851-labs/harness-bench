@@ -10,6 +10,7 @@ import {
   type TurnResult,
 } from "../core/index.js"
 import type { Lease, Pool } from "./pool.js"
+import { Residence } from "./residence.js"
 import { References } from "./references.js"
 import type { ManagedSession, SessionKey, SessionListener, SessionStore } from "./types.js"
 
@@ -25,10 +26,8 @@ class Conversation {
   readonly handle: ManagedSession
   readonly #refs: References
   readonly #listeners = new Set<SessionListener>()
-  #live: Live | undefined
+  readonly #resident: Residence<Live>
   #active: Turn | undefined
-  #timer: ReturnType<typeof setTimeout> | undefined
-  #draining: Promise<void> | undefined
   #closing: Promise<void> | undefined
 
   constructor(
@@ -41,6 +40,17 @@ class Conversation {
     private readonly detach: () => void,
   ) {
     this.#refs = new References(key, pool.agent, store)
+    this.#resident = new Residence(
+      pool,
+      async ({ session, lease }) => {
+        try {
+          await this.#refs.sync(session)
+        } finally {
+          await lease.release(session)
+        }
+      },
+      this.#reportError,
+    )
     const conversation = this
     this.handle = Object.freeze({
       id: key.id,
@@ -49,7 +59,7 @@ class Conversation {
         return conversation.ref
       },
       get models() {
-        return conversation.#live?.session.models
+        return conversation.#resident.current?.session.models
       },
       get persistenceError() {
         return conversation.#refs.error
@@ -62,7 +72,7 @@ class Conversation {
   }
 
   get ref() {
-    return this.#live ? this.#live.session.ref : this.#refs.ref
+    return this.#resident.current ? this.#resident.current.session.ref : this.#refs.ref
   }
   get closing() {
     return this.#closing !== undefined
@@ -90,39 +100,11 @@ class Conversation {
 
   #reportError = (error: unknown) => this.report(failure(error))
 
-  #activate() {
-    clearTimeout(this.#timer)
-    this.#timer = undefined
-    this.pool.activate(this.#expire)
-  }
-
-  #expire = () => this.#drop().catch(this.#reportError)
-
-  #drop(): Promise<void> {
-    this.#activate()
-    if (this.#draining) return this.#draining
-    const live = this.#live
-    if (!live) return Promise.resolve()
-    this.#live = undefined
-    this.#draining = Promise.resolve()
-      .then(async () => {
-        try {
-          await this.#refs.sync(live.session)
-        } finally {
-          await live.lease.release(live.session)
-        }
-      })
-      .finally(() => {
-        this.#draining = undefined
-      })
-    return this.#draining
-  }
-
   async #open(signal: AbortSignal): Promise<Session> {
-    if (this.#draining) await abortable(this.#draining, signal)
+    if (this.#resident.draining) await abortable(this.#resident.draining, signal)
     checkSignal(signal)
-    if (this.#live?.session.isClosed) await this.#drop()
-    if (this.#live) return this.#live.session
+    if (this.#resident.current?.session.isClosed) await this.#resident.drop()
+    if (this.#resident.current) return this.#resident.current.session
 
     const ref = await this.#refs.load(signal)
     checkSignal(signal)
@@ -151,7 +133,7 @@ class Conversation {
       if (ref && ref.id !== session.id)
         throw new HarnessError("resume_failed", "Agent resumed a different conversation")
       checkSignal(signal)
-      this.#live = { lease, session }
+      this.#resident.current = { lease, session }
       return session
     } catch (error) {
       await lease.release(session).catch(this.#reportError)
@@ -172,7 +154,7 @@ class Conversation {
       return { id, events, result: Promise.resolve(result), cancel: async () => {} }
     }
 
-    this.#activate()
+    this.#resident.activate()
     const controller = new AbortController()
     const lifetime = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
     let native: Turn | undefined
@@ -224,26 +206,22 @@ class Conversation {
       }
       result = await turn.result
       await this.#refs
-        .sync(this.#live?.session, result.status === "completed")
+        .sync(this.#resident.current?.session, result.status === "completed")
         .catch(this.#reportError)
     } catch (cause) {
       const error = failure(cause)
       result = signal.aborted && error.code === "aborted" ? { status: "cancelled" } : failed(error)
     }
     events.close()
-    if (this.#live && !this.closing) {
+    if (this.#resident.current && !this.closing) {
       if (
-        this.#live.session.isClosed ||
+        this.#resident.current.session.isClosed ||
         (result.status === "failed" &&
           ["transport", "protocol", "closed"].includes(result.error.code))
       ) {
-        await this.#expire()
+        await this.#resident.drop().catch(this.#reportError)
       } else {
-        if (this.pool.timeout !== null && this.pool.timeout > 0) {
-          this.#timer = setTimeout(this.#expire, this.pool.timeout)
-          this.#timer.unref()
-        }
-        await this.pool.park(this.#expire)
+        await this.#resident.park()
       }
     }
     this.#active = undefined
@@ -252,13 +230,13 @@ class Conversation {
 
   async release(): Promise<void> {
     if (this.#active) throw new HarnessError("busy", "Cannot release an active session")
-    if (this.#live || this.#draining) await this.#drop()
+    if (this.#resident.current || this.#resident.draining) await this.#resident.drop()
     else await this.#refs.sync()
   }
 
   close(): Promise<void> {
     return (this.#closing ??= Promise.resolve().then(async () => {
-      this.#activate()
+      this.#resident.activate()
       this.#listeners.clear()
       try {
         const active = this.#active
@@ -266,7 +244,7 @@ class Conversation {
           await active.cancel().catch(this.#reportError)
           await active.result
         }
-        if (this.#live || this.#draining) await this.#drop()
+        if (this.#resident.current || this.#resident.draining) await this.#resident.drop()
         else await this.#refs.sync()
       } finally {
         this.detach()

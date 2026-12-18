@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
-import { createClaudeCode } from "@lil-tech/harness-kit/claude-code"
+import { createClaudeCode, openClaudeCodeQuery } from "@lil-tech/harness-kit/claude-code"
 
 const executable = fileURLToPath(new URL("./fake-claude.mjs", import.meta.url))
 const run = (name, fn) => test(name, { timeout: 6500 }, fn)
@@ -158,4 +158,48 @@ run("an immediate abort cannot overtake the SDK input or affect the next turn", 
   await initial.cancel()
   assert.deepEqual(await initial.result, { status: "cancelled" })
   assert.deepEqual(await s.prompt("next").result, ok("next"))
+})
+
+run("a managed query verifies the exact persisted input before continuing a turn", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-history-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const sessionId = "10101010-1234-4a00-b001-0123456789ab"
+  const uuid = "20202020-1234-4a00-b001-0123456789ab"
+  const path = join(dir, sessionId + ".jsonl")
+  const handle = openClaudeCodeQuery({}, (_, record) => ({ close() {}, record }))
+  t.after(() => handle.close())
+  const verified = () => handle.hasUserMessage(sessionId, uuid)
+  const user = { type: "user", sessionId, uuid, message: { role: "user", content: "test" } }
+  const line = (fields = {}) => JSON.stringify({ ...user, ...fields }) + "\n"
+  assert.equal(await verified(), false)
+  handle.query.record({ session_id: sessionId, transcript_path: path })
+  assert.equal(await verified(), false)
+  await writeFile(
+    path,
+    [
+      line({ uuid: sessionId }),
+      line({ type: "assistant" }),
+      line({ isSidechain: true }),
+      line({ sessionId: uuid }),
+      line({ message: { role: "assistant" } }),
+      line().trim(),
+    ].join(""),
+  )
+  assert.equal(await verified(), false)
+  await writeFile(path, "broken\n" + line() + "incomplete")
+  assert.equal(await verified(), true)
+  assert.equal(await handle.hasUserMessage(uuid, uuid), false)
+  handle.query.record({
+    session_id: sessionId,
+    transcript_path: join(dir, "subagent.jsonl"),
+    agent_id: "sub",
+  })
+  assert.equal(await verified(), true)
+  await writeFile(path, line() + "x".repeat(5 * 1024 * 1024))
+  assert.equal(await verified(), false)
+  await writeFile(path, "x".repeat(5 * 1024 * 1024) + "\n" + line())
+  assert.equal(await verified(), true)
+  handle.query.record({ session_id: sessionId, transcript_path: join(dir, "other.jsonl") })
+  await writeFile(join(dir, "other.jsonl"), line())
+  assert.equal(await verified(), false)
 })
