@@ -78,7 +78,7 @@ Use a separate manager for each independent account or ID namespace. Native IDs 
 
 ## Bound resource use
 
-The [session policies](session-manager.md) apply per agent. One provider instance represents one worker slot. A shared driver must multiplex conversations safely. A dedicated driver can launch a fresh CLI for each binding. If a protocol has a server with a separate launch key, `createWorkerPool(stop, exited)` shares its startup and stops the server on its last release. Release each server lease from the binding's `close`. Keep the idle timer in the manager.
+The [session policies](session-manager.md) apply per agent. The [worker lifetime benchmarks](lifetime-results.md) illustrate the cost of reopening a conversation. One provider instance represents one worker slot. A shared driver must multiplex conversations safely. A dedicated driver can launch a fresh CLI for each binding. If a protocol has a server with a separate launch key, `createWorkerPool(stop, exited)` shares its startup and stops the server on its last release. Release each server lease from the binding's `close`. Keep the idle timer in the manager.
 
 One prompt can run at a time on a handle. Controls remain available during that prompt. Pending turns, controls and non-resumable chats are protected from automatic eviction. A fresh chat stays resident until its first turn settles. A saved history can enter the idle budget as soon as it opens. With a zero budget, release follows the turn. A saved chat opened only for display is released on the next timer tick, so an immediate prompt can still reuse the open binding. Eviction preserves the ID and metadata. Reattaching to an evicted chat leaves it asleep until the next prompt or control.
 

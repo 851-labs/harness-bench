@@ -2,6 +2,8 @@
 
 Run the same conversations using two TypeScript applications. One calls `createSessionManager`. The other manages the same public harness factories directly, with maps of workers, sessions and saved references. Both use the same adapters, CLIs, event reader and Rust loopback replay.
 
+See the [December 2026 rerun](lifetime-results.md) for updated results across Codex, Claude Code and three ACP clients.
+
 ## v0.7 results
 
 Use the manager by default for interactive apps. In these trials the decision to keep a chat warm had a much larger effect on follow-up latency than the choice of API.
