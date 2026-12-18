@@ -80,6 +80,20 @@ impl TrialEnv {
     }
 
     pub fn new(base_url: &str, workspaces: usize, harness: Harness, mcp: bool) -> Result<Self> {
+        Self::with_fixture(
+            base_url,
+            workspaces,
+            harness,
+            mcp.then(std::env::current_exe).transpose()?,
+        )
+    }
+
+    pub(crate) fn with_fixture(
+        base_url: &str,
+        workspaces: usize,
+        harness: Harness,
+        mcp: Option<PathBuf>,
+    ) -> Result<Self> {
         let home = Scratch::new().context("creating temporary trial home")?;
         if harness == Harness::Codex {
             let model = harness.api().model();
@@ -137,9 +151,9 @@ enabled = false
             workspaces,
             harness,
             url: base_url.to_owned(),
-            mcp: mcp.then(std::env::current_exe).transpose()?,
+            mcp,
         };
-        if mcp && harness == Harness::Codex {
+        if env.mcp.is_some() && harness == Harness::Codex {
             env.enable_mock_mcp()?;
         }
         Ok(env)
@@ -204,7 +218,7 @@ enabled = false
         let mut config = fs::OpenOptions::new()
             .append(true)
             .open(self.home.path().join(".codex/config.toml"))?;
-        let executable = serde_json::to_string(&std::env::current_exe()?)?;
+        let executable = serde_json::to_string(self.mcp.as_ref().context("missing fixture")?)?;
         writeln!(
             config,
             "\n[mcp_servers.{}]\ncommand = {executable}\nargs = [\"{}\"]\nrequired = true",

@@ -2,6 +2,8 @@
 
 Run Codex, Claude Code and Agent Client Protocol (ACP) tools from a Node.js app with one TypeScript session API. Stream text, observe tool calls, handle permission requests, cancel a turn, and resume a saved conversation.
 
+For a Rust server, see the [Rust SDK](crates/harness-kit/README.md). It talks directly to the five CLIs over stdio and manages sessions with Tokio.
+
 ## Install
 
 Use Node.js 22.14+ with ESM. Install the CLI you want to run and put its executable on `PATH`.

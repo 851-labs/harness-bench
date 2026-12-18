@@ -10,6 +10,8 @@ mod plan;
 mod policy;
 mod report;
 mod scratch;
+#[cfg(test)]
+mod sdk_replay;
 mod trial;
 mod workload;
 
