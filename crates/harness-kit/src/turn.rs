@@ -128,6 +128,7 @@ impl Live {
             done,
             text: String::new(),
             usage: None,
+            models: None,
             remaining: limits.output_bytes,
             submitted: false,
             drained: false,
@@ -155,6 +156,7 @@ pub(crate) struct Running {
     done: watch::Sender<Option<Terminal>>,
     pub text: String,
     pub usage: Option<Usage>,
+    pub models: Option<crate::SessionModels>,
     remaining: usize,
     // A failed turn is ambiguous between enqueue and its native terminal frame.
     pub submitted: bool,

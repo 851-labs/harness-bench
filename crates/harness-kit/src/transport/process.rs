@@ -67,10 +67,10 @@ pub(super) fn launch(
     tokio::spawn(async move {
         let error = tokio::select! {
             biased;
-            _=closing.changed()=>Error::Closed,
-            error=read_loop(&mut stdout,&router)=>error,
-            error=write_loop(&mut stdin,rx,grace)=>error,
-            error=agent_exited(pid)=>error,
+            _ = closing.changed() => Error::Closed,
+            error = read_loop(&mut stdout, &router) => error,
+            error = write_loop(&mut stdin, rx, grace) => error,
+            error = agent_exited(pid) => error,
         };
         router.fail(error);
         drop(stdin);

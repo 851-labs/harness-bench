@@ -80,6 +80,23 @@ fn reopen(agents: &SessionManager, stored: &[u8]) -> Result<Session> {
 
 If a worker dies mid-turn, the SDK reports the failure and never resubmits the prompt. A later explicit prompt can resume a confirmed transcript. Verify side effects before retrying a failed operation. A missing transcript, changed identity or ambiguous first turn cannot silently create a fresh conversation. For multiple server replicas, ensure a single owner of each chat and persist your own request IDs and outcomes.
 
+## Pick an ACP model
+
+Set the registration default with `Agent::opencode().model("provider/model")`. On a loaded, idle ACP chat, `chat.models()` returns the current model and the choices advertised by that CLI. Use a model ID from this list. Selection is exclusive with prompts and survives worker eviction for this chat key. Store the preference separately if it must survive a server restart.
+
+```no_run
+use harness_kit::{Result, Session};
+
+async fn choose(chat: &Session, choice: &str) -> Result<()> {
+    if let Some(models) = chat.models() {
+        for model in models.available {
+            println!("{} ({})", model.name, model.id);
+        }
+    }
+    chat.select_model(choice).await
+}
+```
+
 ## Permissions and tools
 
 Permission requests default to denial. Pass a callback on a `Prompt` to make one-shot decisions. The callback can await a user's decision. Correlate it with the authenticated account, turn, session and request. It can run concurrently with other requests and be dropped after cancellation, withdrawal or timeout.
@@ -126,6 +143,7 @@ let client = Client::new(agent)?;
 ```
 
 - `Placement` also supports `Shared`, `PerWorkspace` and `PerSession`. The manager evicts least-recently-used idle sessions first. Active turns are exempt. `max_idle = 0` releases each binding after its turn. `chat.release().await` releases a binding while keeping the application key. `chat.close().await` retires the key and its clones. Neither operation deletes the CLI's transcript.
+- On the managed Codex child, the SDK sets `thread_unload_delay_secs=0` and waits for `thread/closed` before reusing a released ID. This keeps the manager in charge of the idle window and leaves the user's Codex settings file untouched.
 - Default limits per registration are 1,024 application keys and 32 workers. Close retired chats to free keys. Each turn has a 512-event subscription buffer and a 16 MiB output budget including event overhead. Frames are capped at 8 MiB with bounded queues. Inspect `client.stats()` for admission and worker counts.
 - Defaults allow 45 s for startup, 30 min per turn, 120 s per permission decision, 5 s to interrupt and 3 s for shutdown steps. An unconfirmed interrupt or a corrupt protocol stream invalidates the worker. `manager.close().await` stops admission, cancels active turns and waits for process cleanup. On Unix the SDK starts a private process group for each worker. Descendants that start a separate group require external supervision.
 - For another ACP v1 command, use `Agent::acp("binary").arg("acp")`. Set `auth_method` only when required by the configured agent. The adapter negotiates model selection, close and resume capabilities. A CLI without load or resume yields no durable reference. A CLI without a close method may retain resources until its process exits.

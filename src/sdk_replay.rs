@@ -115,6 +115,11 @@ async fn lifecycle(harness: Harness) -> Result<()> {
     let client = Client::new(config.clone())?;
     let chat = client.session("chat", &env.workspaces[0])?;
     let reference = ask(&chat, 1, 1).await?;
+    if let Some((model, _)) = harness.acp_settings() {
+        let catalog = chat.models().context("missing advertised ACP models")?;
+        ensure!(catalog.current == model);
+        chat.select_model(model).await?;
+    }
     ensure!(ask(&chat, 1, 2).await? == reference);
     let stored = serde_json::to_vec(&reference)?;
     client.close().await?;
@@ -273,34 +278,117 @@ async fn dynamic_tool() -> Result<()> {
 }
 
 macro_rules! agents {
-    ($($test:ident=>$agent:ident),+) => {$(
+    ($($test:ident => $agent:ident),+ $(,)?) => {$(
         mod $test {
             use super::*;
             #[tokio::test]
-            #[ignore="requires the installed CLI on PATH"]
-            async fn resume()->Result<()>{
+            #[ignore = "requires the installed CLI on PATH"]
+            async fn resume() -> Result<()> {
                 lifecycle(Harness::$agent).await
             }
             #[tokio::test]
-            #[ignore="requires the installed CLI on PATH"]
+            #[ignore = "requires the installed CLI on PATH"]
             async fn evict_and_resume_long_context() -> Result<()> {
                 managed_eviction(Harness::$agent).await
             }
             #[tokio::test]
-            #[ignore="requires the installed CLI on PATH"]
-            async fn concurrent_cancel()->Result<()>{
+            #[ignore = "requires the installed CLI on PATH"]
+            async fn concurrent_cancel() -> Result<()> {
                 cancel_one(Harness::$agent).await
             }
             #[tokio::test]
-            #[ignore="requires the installed CLI and a built harness-bench binary"]
-            async fn mcp()->Result<()>{
+            #[ignore = "requires the installed CLI and a built harness-bench binary"]
+            async fn mcp() -> Result<()> {
                 echo(Harness::$agent).await
             }
         }
     )+}
 }
 
-agents!(codex=>Codex,claude=>Claude,opencode=>OpenCode,gemini=>Gemini,antigravity=>Antigravity);
+agents!(
+    codex => Codex,
+    claude => Claude,
+    opencode => OpenCode,
+    gemini => Gemini,
+    antigravity => Antigravity,
+);
+
+// A shared worker must keep the second conversation live when the first
+// unloads. Reclaim the same native ID immediately, with no grace-period sleep.
+async fn shared_rebind(harness: Harness) -> Result<()> {
+    let replay = Replay::configured(Config {
+        api: harness.api(),
+        sessions: 2,
+        turns: 5,
+        concurrency: 2,
+        scenario: Scenario::Normal,
+        first_token_ms: 20,
+        ..Config::default()
+    })?;
+    let env = TrialEnv::new(&replay.base_url(), 2, harness, false)?;
+    if harness == Harness::Codex {
+        // Check the SDK's unload policy independently of the benchmark's
+        // fast local setting. This is the generated, isolated trial home.
+        let path = env.workspaces[0]
+            .parent()
+            .unwrap()
+            .join(".codex/config.toml");
+        let settings = std::fs::read_to_string(&path)?;
+        std::fs::write(
+            path,
+            settings.replace(
+                "thread_unload_delay_secs = 0",
+                "thread_unload_delay_secs = 60",
+            ),
+        )?;
+    }
+    let mut config = agent(&env, harness);
+    config.policy.placement = harness_kit::Placement::Shared;
+    config.limits.workers = 1;
+    let client = Client::new(config)?;
+    let a = client.session("a", &env.workspaces[0])?;
+    let b = client.session("b", &env.workspaces[1])?;
+    let saved = tokio::try_join!(ask(&a, 1, 1), ask(&b, 2, 1))?;
+    ensure!(saved.0.id != saved.1.id);
+    let pids = client.worker_pids();
+    ensure!(pids.len() == 1);
+    for n in 2..=5 {
+        let victim = if n % 2 == 0 { &a } else { &b };
+        victim.release().await?;
+        ensure!(client.stats().idle == 1);
+        let current = tokio::try_join!(ask(&a, 1, n), ask(&b, 2, n))?;
+        ensure!(current == saved);
+        ensure!(pids == client.worker_pids());
+    }
+    client.close().await?;
+    let receipt = replay.finish()?;
+    ensure!(receipt["requests"] == 10);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the installed Codex CLI"]
+async fn shared_rebind_codex() -> Result<()> {
+    shared_rebind(Harness::Codex).await
+}
+
+#[tokio::test]
+#[ignore = "requires the installed OpenCode CLI"]
+async fn shared_rebind_opencode() -> Result<()> {
+    shared_rebind(Harness::OpenCode).await
+}
+
+#[tokio::test]
+#[ignore = "requires the installed Gemini CLI"]
+async fn shared_rebind_gemini() -> Result<()> {
+    shared_rebind(Harness::Gemini).await
+}
+
+#[tokio::test]
+#[ignore = "requires the installed Antigravity CLI"]
+async fn shared_rebind_antigravity() -> Result<()> {
+    shared_rebind(Harness::Antigravity).await
+}
 
 // A disposable probe takes down the process that also owns a saved chat.
 // The probe must fail exactly once and the other chat must recover its history.
@@ -396,20 +484,32 @@ async fn echo(harness: Harness) -> Result<()> {
     if harness == Harness::Antigravity {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    let mut turn = chat.prompt(
-        Prompt::new(input(1, 1, 0)).on_request(move |request| async move {
+    let mut turn = chat.prompt(Prompt::new(input(1, 1, 0)).on_request(
+        move |request| async move {
             // This fixture is the only permitted tool, and only for one invocation.
-            let call=&request.details["toolCall"];
-            let gemini=&call["_meta"]["gemini-cli"]["mcp"];
-            if (harness==Harness::Gemini && gemini["server_name"]=="bench" && gemini["tool_name"]=="bench_echo")
-                || (harness==Harness::Antigravity && call["name"]=="call_mcp_tool" &&
-                    call["rawInput"]==json!({"ServerName":"bench","ToolName":"bench_echo","Arguments":{"session":1,"turn":1}})) {
+            let call = &request.details["toolCall"];
+            let gemini = &call["_meta"]["gemini-cli"]["mcp"];
+            let permitted = match harness {
+                Harness::Gemini => {
+                    gemini["server_name"] == "bench" && gemini["tool_name"] == "bench_echo"
+                }
+                Harness::Antigravity => {
+                    call["name"] == "call_mcp_tool"
+                        && call["rawInput"]
+                            == json!({
+                                "ServerName": "bench", "ToolName": "bench_echo",
+                                "Arguments": {"session": 1, "turn": 1}
+                            })
+                }
+                _ => false,
+            };
+            if permitted {
                 Decision::AllowOnce
             } else {
                 Decision::Deny
             }
-        }),
-    )?;
+        },
+    ))?;
     let mut calls = vec![];
     while let Some(event) = turn.next_event().await? {
         match event.as_ref() {

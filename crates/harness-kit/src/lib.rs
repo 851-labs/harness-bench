@@ -16,4 +16,5 @@ pub use events::{
     Action, Decision, Event, Outcome, Prompt, Request, SessionRef, Status, ToolStatus, Usage,
 };
 pub use manager::{Client, ManagerBuilder, Session, SessionManager, Stats};
+pub use protocol::{Model, SessionModels};
 pub use turn::{Turn, TurnControl};

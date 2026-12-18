@@ -84,11 +84,17 @@ impl Codex {
             },
             Some("thread/unsubscribe") => {
                 reply(id, json!({"status":"unsubscribed"}));
-                send(json!({"method":"thread/closed","params":{"threadId":thread}}));
+                if mode != "no-close" {
+                    send(json!({"method":"thread/closed","params":{"threadId":thread}}));
+                }
             }
             Some("turn/start") => {
                 let text = p["input"][0]["text"].as_str().unwrap();
                 let t = &json!(new_id(id));
+                if text == "closed-before-start" {
+                    send(json!({"method":"thread/closed","params":{"threadId":thread}}));
+                    return;
+                }
                 if text == "early" {
                     delta(thread, &json!("stale"), "wrong");
                     delta(thread, t, "ear");
@@ -101,6 +107,10 @@ impl Codex {
                     "hold" | "unresponsive" => {
                         self.ignore = text == "unresponsive";
                         delta(thread, t, "partial");
+                        return;
+                    }
+                    "closed-late" => {
+                        send(json!({"method":"thread/closed","params":{"threadId":thread}}));
                         return;
                     }
                     "bad" => {
@@ -219,6 +229,7 @@ pub fn serve() {
 struct Interactive {
     session: Value,
     request: Value,
+    model: String,
 }
 
 impl Interactive {
@@ -238,6 +249,17 @@ impl Interactive {
         );
     }
 
+    fn acp_models(&self, mode: &str) -> Value {
+        if mode == "legacy" {
+            return json!({"models":{"currentModelId":self.model,
+                "availableModels":[{"modelId":"one"},{"modelId":"two","name":"Second"}]}});
+        }
+        json!({"configOptions":[{
+            "id":"agent-model","category":"model","type":"select","currentValue":self.model,
+            "options":[{"group":"models","options":[{"value":"one"},{"value":"two","name":"Second"}]}]
+        }]})
+    }
+
     fn acp(&mut self, v: &Value, mode: &str) {
         let p = &v["params"];
         let id = &v["id"];
@@ -252,31 +274,45 @@ impl Interactive {
                 assert_eq!(p["methodId"], "test");
                 reply(id, json!({}));
             }
-            Some("session/new") => {
-                self.session = json!(new_id(id));
-                reply(
-                    id,
-                    json!({"sessionId":self.session,"configOptions":[{"id":"model","type":"select",
-                    "currentValue":"one","options":[{"value":"one"},{"value":"two"}]}]}),
-                )
-            }
-            Some("session/load") => {
-                self.session = p["sessionId"].clone();
-                self.update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"history"}}));
-                reply(id, json!({}))
+            Some("session/new" | "session/load") => {
+                self.model = "one".into();
+                let mut body = self.acp_models(mode);
+                if v["method"] == "session/new" {
+                    self.session = json!(new_id(id));
+                    body["sessionId"] = self.session.clone();
+                } else {
+                    self.session = p["sessionId"].clone();
+                    self.update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"history"}}));
+                }
+                reply(id, body)
             }
             Some("session/set_config_option") => {
-                assert_eq!(p["value"], "two");
-                reply(
-                    id,
-                    json!({"configOptions":[{"type":"select","id":"model","currentValue":"two"}]}),
-                )
+                assert_ne!(mode, "legacy");
+                assert_eq!(p["configId"], "agent-model");
+                assert_eq!(p["sessionId"], self.session);
+                if mode != "mismatch" {
+                    self.model = p["value"].as_str().unwrap().into();
+                }
+                reply(id, self.acp_models(mode))
+            }
+            Some("session/set_model") => {
+                assert_eq!(mode, "legacy");
+                self.model = p["modelId"].as_str().unwrap().into();
+                reply(id, json!({}))
             }
             Some("session/close") => reply(id, json!({})),
             Some("session/prompt") => {
                 self.request = id.clone();
                 let text = p["prompt"][0]["text"].as_str().unwrap();
                 match text {
+                    "model" => self.acp_end(&self.model),
+                    "change_model" => {
+                        self.model = "one".into();
+                        let mut update = self.acp_models(mode);
+                        update["sessionUpdate"] = json!("config_option_update");
+                        self.update(update);
+                        self.acp_end(&self.model)
+                    }
                     "permission" | "always" | "duplicate" => {
                         let mut options = json!([{"optionId":"forever","kind":"allow_always"},
                             {"optionId":"once","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]);

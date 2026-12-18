@@ -127,9 +127,6 @@ pub struct Agent {
     pub mcp_servers: Vec<Value>,
     /// Codex dynamic tool definitions. Incoming tool calls require an explicit reply.
     pub dynamic_tools: Vec<Value>,
-    /// Also wait for thread/closed on Codex release. Enable only when the
-    /// configured native unload delay is below the shutdown deadline.
-    pub wait_for_thread_closed: bool,
 }
 
 impl Agent {
@@ -151,7 +148,6 @@ impl Agent {
             auth_method: None,
             mcp_servers: vec![],
             dynamic_tools: vec![],
-            wait_for_thread_closed: false,
         }
     }
 
@@ -251,7 +247,6 @@ impl Agent {
         if self.protocol != Protocol::Codex
             && (self.model_provider.is_some()
                 || !self.dynamic_tools.is_empty()
-                || self.wait_for_thread_closed
                 || self.sandbox != Sandbox::default()
                 || self.approval_policy != ApprovalPolicy::default())
         {

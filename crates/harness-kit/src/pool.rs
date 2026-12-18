@@ -137,11 +137,11 @@ impl Lease {
         cancelled: &mut watch::Receiver<bool>,
         deadline: Instant,
     ) -> Result<Option<Binding>> {
+        let start = self.cell.get_or_try_init(|| self.pool.start(cwd, existing));
         let worker = tokio::select! {
             biased;
-            _=cancelled.changed()=>return Ok(None),
-            result=timeout_at(deadline,self.cell.get_or_try_init(||self.pool.start(cwd,existing)))=>
-                result.map_err(|_|Error::Timeout("startup"))??,
+            _ = cancelled.changed() => return Ok(None),
+            result = timeout_at(deadline, start) => result.map_err(|_| Error::Timeout("startup"))??,
         };
         if *cancelled.borrow() {
             return Ok(None);
@@ -152,15 +152,15 @@ impl Lease {
         let opened = {
             let mut opening = std::pin::pin!(worker.open(cwd, existing));
             tokio::select! {
-                result=timeout_at(deadline,&mut opening)=>result,
-                _=cancelled.changed()=>{
-                    let cancel_by=Instant::now()+self.pool.config.limits.cancel;
-                    timeout_at(deadline.min(cancel_by),&mut opening).await
+                result = timeout_at(deadline, &mut opening) => result,
+                _ = cancelled.changed() => {
+                    let cancel_by = Instant::now() + self.pool.config.limits.cancel;
+                    timeout_at(deadline.min(cancel_by), &mut opening).await
                 }
             }
             .unwrap_or(Err(Error::Timeout("opening a session")))
         };
-        let route = match opened {
+        let (route, models) = match opened {
             Ok(route) => route,
             Err(e) => {
                 if matches!(e, Error::Timeout(_) | Error::Protocol(_)) {
@@ -169,7 +169,11 @@ impl Lease {
                 return Err(e);
             }
         };
-        Ok(Some(Binding { lease: self, route }))
+        Ok(Some(Binding {
+            lease: self,
+            route,
+            models,
+        }))
     }
 
     // Never let a late release from an old, crashed generation remove its replacement.
@@ -205,11 +209,21 @@ impl Drop for Lease {
 pub(crate) struct Binding {
     lease: Lease,
     pub route: Route,
+    pub models: Option<crate::SessionModels>,
 }
 
 impl Binding {
     pub fn worker(&self) -> &Worker {
         self.lease.cell.get().expect("bound worker")
+    }
+
+    pub async fn select_model(&mut self, model: &str) -> Result<()> {
+        let worker = self.lease.cell.get().expect("bound worker");
+        self.models
+            .as_mut()
+            .ok_or(Error::Unsupported("ACP model selection"))?
+            .select(worker, &self.route.id, model)
+            .await
     }
 
     pub fn alive(&self) -> bool {

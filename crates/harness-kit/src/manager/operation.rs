@@ -9,7 +9,13 @@ use super::{
     Activity, Binding, Core, Error, Key, Live, Prompt, Resource, Result, Session, Turn,
     lifecycle::wait, runtime,
 };
-use crate::{Outcome, Status, turn::Running};
+use crate::{Outcome, Protocol, Status, error::invalid, turn::Running};
+
+pub(super) enum Job {
+    Prepare,
+    Select(String),
+    Prompt(Prompt),
+}
 
 /// If an eager start is abandoned, do not leave a hidden application key behind.
 struct Starting(Option<Session>);
@@ -27,7 +33,7 @@ impl Drop for Starting {
 impl Session {
     pub(super) async fn prepare(self) -> Result<Session> {
         runtime()?;
-        let turn = self.begin(None)?;
+        let turn = self.begin(Job::Prepare)?;
         let mut guard = Starting(Some(self));
         if turn.result().await?.status == Status::Cancelled {
             return Err(Error::Closed);
@@ -35,7 +41,25 @@ impl Session {
         Ok(guard.0.take().expect("startup guard"))
     }
 
-    pub(super) fn begin(&self, prompt: Option<Prompt>) -> Result<Turn> {
+    /// Select an advertised ACP model between turns, opening the session if
+    /// needed. Selection survives eviction for the lifetime of this application
+    /// key. The host can set the default on Agent when restoring after restart.
+    pub async fn select_model(&self, model: impl Into<String>) -> Result<()> {
+        if self.client.0.config.protocol != Protocol::Acp {
+            return Err(Error::Unsupported("ACP model selection"));
+        }
+        let model = model.into();
+        if model.trim().is_empty() || model.len() > 4096 {
+            return Err(invalid("invalid model ID"));
+        }
+        let turn = self.begin(Job::Select(model))?;
+        match turn.result().await?.status {
+            Status::Completed => Ok(()),
+            Status::Cancelled => Err(Error::Closed),
+        }
+    }
+
+    pub(super) fn begin(&self, job: Job) -> Result<Turn> {
         let handle = runtime()?;
         let core = &self.client.0;
         let mut registry = core.lock();
@@ -53,7 +77,7 @@ impl Session {
         entry.untouch();
         entry.activity = Some(Activity {
             live,
-            preparing: prompt.is_none(),
+            preparing: !matches!(job, Job::Prompt(_)),
         });
         let prior = mem::take(&mut entry.resource);
         drop(registry);
@@ -66,7 +90,7 @@ impl Session {
                 &op.session,
                 prior,
                 op.running.as_mut().expect("live operation"),
-                prompt,
+                job,
             )
             .await;
             op.finish(binding, status);
@@ -125,7 +149,7 @@ async fn execute(
     session: &Session,
     prior: Resource,
     run: &mut Running,
-    prompt: Option<Prompt>,
+    job: Job,
 ) -> (Option<Binding>, Result<Status>) {
     let core = &session.client.0;
     let key = &session.key;
@@ -141,7 +165,8 @@ async fn execute(
     if *run.cancelled.borrow() {
         return (binding, Ok(Status::Cancelled));
     }
-    let binding = if let Some(binding) = binding {
+    let opening = binding.is_none();
+    let mut binding = if let Some(binding) = binding {
         binding
     } else {
         match acquire(core, key, &mut run.cancelled).await {
@@ -150,10 +175,23 @@ async fn execute(
             Err(e) => return (None, Err(e)),
         }
     };
+    if core.config.protocol == Protocol::Acp && (opening || matches!(job, Job::Select(_))) {
+        match configure_model(session, &job, &mut binding, &mut run.cancelled).await {
+            Ok(Status::Completed) => {}
+            // No RPC was sent for an unavailable choice. Keep the existing chat.
+            Err(e @ Error::Unsupported(_)) if !opening => return (Some(binding), Err(e)),
+            other => {
+                // A cancelled or unconfirmed selection must not leave a warm
+                // worker that could accept a prompt with the wrong model.
+                let _ = binding.close(false).await;
+                return (None, other);
+            }
+        }
+    }
     if *run.cancelled.borrow() {
         return (Some(binding), Ok(Status::Cancelled));
     }
-    let Some(prompt) = prompt else {
+    let Job::Prompt(prompt) = job else {
         return (Some(binding), Ok(Status::Completed));
     };
     {
@@ -170,14 +208,58 @@ async fn execute(
     if let Err(e) = &status
         && !matches!(e, Error::Agent(_))
     {
-        // Never reuse a worker that can still emit events for an unknown turn.
-        if run.submitted && !run.drained {
+        // A rejected frame never reached the pipe. In particular, don't
+        // throw away an ephemeral ACP conversation on a local input error.
+        if !run.submitted && matches!(e, Error::Limit(_)) && binding.alive() {
+            return (Some(binding), status);
+        }
+        // A native close notification is a boundary for just this thread.
+        // Otherwise an ambiguous turn can still emit messages on the worker.
+        if run.submitted && !run.drained && !binding.route.closed() {
             worker.wire.abort(e.clone());
         }
         let _ = binding.close(false).await;
         return (None, status);
     }
+    if let Some(models) = run.models.take() {
+        binding.models = Some(models);
+    }
     (Some(binding), status)
+}
+
+// Serialized with prompts. On a new binding, apply the last confirmed
+// selection in preference to the agent's default before submitting text.
+async fn configure_model(
+    session: &Session,
+    job: &Job,
+    binding: &mut Binding,
+    cancelled: &mut watch::Receiver<bool>,
+) -> Result<Status> {
+    if *cancelled.borrow() {
+        return Ok(Status::Cancelled);
+    }
+    let core = &session.client.0;
+    let model = match job {
+        Job::Select(model) => Some(model.clone()),
+        _ => core
+            .lock()
+            .entry(&session.key)?
+            .native
+            .selected_model
+            .clone()
+            .or_else(|| core.config.model.clone()),
+    };
+    if let Some(model) = model {
+        tokio::select! {
+            biased;
+            _ = cancelled.changed() => return Ok(Status::Cancelled),
+            result = binding.select_model(&model) => result?,
+        }
+        if matches!(job, Job::Select(_)) {
+            core.lock().entry(&session.key)?.native.selected_model = Some(model);
+        }
+    }
+    Ok(Status::Completed)
 }
 
 async fn acquire(
@@ -239,8 +321,10 @@ async fn open(
             Err(e @ Error::Limit("workers")) => {
                 let ticket = core.lock().make_room().ok_or(e)?;
                 tokio::select! {
-                    _=cancelled.changed()=>return Ok(None),
-                    result=timeout_at(deadline,wait(ticket))=>result.map_err(|_|Error::Timeout("waiting for a worker"))??,
+                    _ = cancelled.changed() => return Ok(None),
+                    result = timeout_at(deadline, wait(ticket)) => {
+                        result.map_err(|_| Error::Timeout("waiting for a worker"))??;
+                    }
                 }
             }
             Err(e) => return Err(e),

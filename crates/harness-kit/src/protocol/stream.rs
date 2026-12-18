@@ -135,19 +135,27 @@ impl Worker {
             } else {
                 tokio::select! {
                     biased;
-                    _=sleep_until(until)=>return Err(Error::Timeout(stage)),
-                    _=run.cancelled.changed(), if cancel_by.is_none()=>continue,
+                    _ = sleep_until(until) => return Err(Error::Timeout(stage)),
+                    _ = run.cancelled.changed(), if cancel_by.is_none() => continue,
                     // Give queued withdrawals and terminal messages priority
                     // over callbacks that have just returned an approval.
-                    frame=inbox.recv()=>frame?,
-                    done=exchange.requests.next(self), if exchange.requests.active()=>{done?;continue;}
-                    Some(steer)=run.steer.recv(), if proto==Protocol::Codex && !starting &&
-                        cancel_by.is_none() && exchange.steering.is_none()=>{
-                        exchange.steer(self,session,steer,inbox)?;
+                    frame = inbox.recv() => frame?,
+                    done = exchange.requests.next(self), if exchange.requests.active() => {
+                        done?;
+                        continue;
+                    }
+                    Some(steer) = run.steer.recv(), if proto == Protocol::Codex && !starting &&
+                        cancel_by.is_none() && exchange.steering.is_none() => {
+                        exchange.steer(self, session, steer, inbox)?;
                         continue;
                     }
                 }
             };
+            if starting && frame.value["method"] == "thread/closed" {
+                return Err(Error::Transport(
+                    "Codex closed the thread during startup".into(),
+                ));
+            }
             if frame.reply.is_none() && starting {
                 if exchange.early.len() >= 256 {
                     return Err(Error::Limit("unbound Codex events"));
@@ -171,9 +179,15 @@ impl Worker {
 
 impl Exchange {
     fn steer(&mut self, worker: &Worker, session: &str, steer: Steer, inbox: &Inbox) -> Result<()> {
-        let rpc=worker.wire.stream("turn/steer",json!({
-            "threadId":session,"expectedTurnId":self.native,"input":[{"type":"text","text":steer.text}]
-        }),inbox);
+        let rpc = worker.wire.stream(
+            "turn/steer",
+            json!({
+                "threadId": session,
+                "expectedTurnId": self.native,
+                "input": [{"type": "text", "text": steer.text}]
+            }),
+            inbox,
+        );
         match rpc {
             Ok(rpc) => {
                 self.steering = Some(Steering {
@@ -200,7 +214,9 @@ impl Exchange {
                 inbox,
             )?),
             Protocol::Acp => {
-                worker.wire.send(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}))?;
+                worker.wire.send(&json!({
+                    "jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}
+                }))?;
                 None
             }
             Protocol::ClaudeCode => Some(worker.wire.stream(

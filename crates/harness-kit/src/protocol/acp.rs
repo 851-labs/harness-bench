@@ -1,58 +1,12 @@
 use std::collections::HashMap;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     Error, Event, Result, Status, ToolStatus,
     error::{identifier, protocol},
     turn::Running,
 };
-
-use super::Worker;
-
-fn config(state: &Value) -> Option<&Value> {
-    state["configOptions"]
-        .as_array()?
-        .iter()
-        .find(|o| (o["category"] == "model" || o["id"] == "model") && o["type"] == "select")
-}
-
-fn advertised(options: &Value, id: &str) -> bool {
-    options.as_array().is_some_and(|entries| {
-        entries.iter().any(|opt| {
-            opt["value"] == id || opt["modelId"] == id || advertised(&opt["options"], id)
-        })
-    })
-}
-
-pub(super) async fn select(worker: &Worker, id: &str, state: &Value, model: &str) -> Result<()> {
-    let mut params = json!({"sessionId":id});
-    if let Some(option) = config(state) {
-        if option["currentValue"] == model {
-            return Ok(());
-        }
-        if !advertised(&option["options"], model) {
-            return Err(Error::Unsupported("requested ACP model"));
-        }
-        params["configId"] = json!(identifier(&option["id"], "ACP model config ID")?);
-        params["value"] = json!(model);
-        let response = worker.call("session/set_config_option", params).await?;
-        if config(&response).is_none_or(|value| value["currentValue"] != model) {
-            return Err(protocol("ACP did not confirm model selection"));
-        }
-    } else {
-        let models = &state["models"];
-        if models["currentModelId"] == model {
-            return Ok(());
-        }
-        if !advertised(&models["availableModels"], model) {
-            return Err(Error::Unsupported("requested ACP model"));
-        }
-        params["modelId"] = json!(model);
-        worker.call("session/set_model", params).await?;
-    }
-    Ok(())
-}
 
 pub(super) fn done(run: &mut Running, result: &Value) -> Result<Status> {
     let u = &result["usage"];
@@ -83,6 +37,11 @@ struct Tool {
 impl State {
     pub fn update(&mut self, run: &mut Running, change: &Value) -> Result<()> {
         match identifier(&change["sessionUpdate"], "session update type")? {
+            "config_option_update" => {
+                if let Some(models) = crate::SessionModels::read(change)? {
+                    run.models = Some(models);
+                }
+            }
             kind @ ("agent_message_chunk" | "agent_thought_chunk") => {
                 let part = &change["content"];
                 if part["type"] == "text" {

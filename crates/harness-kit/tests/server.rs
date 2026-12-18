@@ -472,9 +472,15 @@ async fn acp_delivers_tools_files_usage_and_ignores_historical_updates() -> Resu
 
 #[tokio::test]
 async fn nonresumable_acp_workers_never_forge_a_reference() -> Result<()> {
-    let client = Client::new(support::agent(Protocol::Acp).env("MODE", "ephemeral"))?;
+    let mut config = support::agent(Protocol::Acp).env("MODE", "ephemeral");
+    config.limits.frame_bytes = 2048;
+    let client = Client::new(config)?;
     let chat = client.session("chat", ".")?;
     text(&chat, "a").await?;
+    assert_eq!(
+        text(&chat, "\n".repeat(1500) + "a").await,
+        Err(Error::Limit("outgoing frame"))
+    );
     text(&chat, "b").await?;
     assert_eq!(chat.reference(), None);
     chat.release().await?;
@@ -643,5 +649,102 @@ async fn workspace_and_per_turn_policies_scope_lifetimes() -> Result<()> {
     chat.release().await?;
     assert_eq!(chat.reference(), Some(saved));
     assert_eq!(client.stats().workers, 0);
+    client.close().await
+}
+
+#[tokio::test]
+async fn acp_model_selection_is_scoped_and_survives_idle_eviction() -> Result<()> {
+    for mode in ["options", "legacy"] {
+        let client = Client::new(support::agent(Protocol::Acp).env("MODE", mode))?;
+        let chat = client.start(".").await?;
+        let models = chat.models().unwrap();
+        assert_eq!(models.current, "one");
+        assert_eq!(models.available[1].id, "two");
+        assert_eq!(models.available[1].name, "Second");
+        assert!(matches!(
+            chat.select_model("absent").await,
+            Err(Error::Unsupported(_))
+        ));
+        chat.select_model("two").await?;
+        assert!(chat.reference().is_none());
+        assert_eq!(chat.models().unwrap().current, "two");
+        let turn = chat.prompt("model")?;
+        assert_eq!(chat.select_model("one").await, Err(Error::Busy));
+        assert_eq!(turn.result().await?.text, "two");
+        let saved = chat.reference();
+        chat.release().await?;
+        assert!(chat.models().is_none());
+        assert_eq!(text(&chat, "model").await?, "two");
+        assert_eq!(chat.reference(), saved);
+        assert_eq!(text(&chat, "change_model").await?, "one");
+        assert_eq!(chat.models().unwrap().current, "one");
+        client.close().await?;
+    }
+    let client = Client::new(support::agent(Protocol::Acp).env("MODE", "mismatch"))?;
+    let chat = client.session("x", ".")?;
+    assert!(matches!(
+        chat.select_model("two").await,
+        Err(Error::Protocol(_))
+    ));
+    assert!(chat.reference().is_none());
+    client.close().await
+}
+
+#[tokio::test]
+async fn a_closed_thread_does_not_poison_its_shared_worker() -> Result<()> {
+    let client = Client::new(codex())?;
+    let a = client.session("a", ".")?;
+    let b = client.session("b", ".")?;
+    tokio::try_join!(text(&a, "a"), text(&b, "b"))?;
+    let reference = a.reference();
+    let pids = client.worker_pids();
+    for close in ["closed-before-start", "closed-late"] {
+        let mut peer = b.prompt("hold")?;
+        partial(&mut peer).await?;
+        let result = timeout(Duration::from_secs(2), text(&a, close))
+            .await
+            .unwrap();
+        assert!(matches!(result, Err(Error::Transport(_))));
+        peer.control().steer("-more").await?;
+        assert_eq!(peer.result().await?.text, "partial-more");
+        text(&a, "new turn").await?;
+        assert_eq!(a.reference(), reference);
+        assert_eq!(client.worker_pids(), pids);
+    }
+    client.close().await
+}
+
+#[tokio::test]
+async fn unconfirmed_unsubscribe_is_bounded_and_never_claims_success() -> Result<()> {
+    let mut config = codex().env("MODE", "no-close");
+    config.limits.shutdown = Duration::from_millis(120);
+    let client = Client::new(config)?;
+    let a = client.session("a", ".")?;
+    let b = client.session("b", ".")?;
+    tokio::try_join!(text(&a, "a"), text(&b, "b"))?;
+    let failure = Err(Error::Timeout("session release"));
+    assert_eq!(a.release().await, failure);
+    assert_eq!(text(&b, "still running").await?, "still running");
+    assert_eq!(a.close().await, failure);
+    client.close().await?;
+    assert_eq!(client.stats().workers, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn launch_failures_return_the_process_budget() -> Result<()> {
+    let mut config = Agent::codex().executable("/no/such/harness-kit-agent");
+    config.limits.workers = 1;
+    let client = Client::new(config)?;
+    let chat = client.session("chat", ".")?;
+    for _ in 0..3 {
+        assert!(matches!(
+            text(&chat, "never sent").await,
+            Err(Error::Transport(_))
+        ));
+        assert_eq!(client.stats().workers, 0);
+        assert_eq!(client.stats().active, 0);
+        assert_eq!(chat.reference(), None);
+    }
     client.close().await
 }

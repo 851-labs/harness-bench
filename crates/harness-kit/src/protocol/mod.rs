@@ -1,6 +1,8 @@
 mod acp;
 mod claude;
 mod codex;
+mod models;
+pub use models::{Model, SessionModels};
 pub(crate) mod requests;
 mod stream;
 
@@ -42,7 +44,9 @@ impl Worker {
         let mut claude_id = None;
         match config.protocol {
             Protocol::Codex => {
-                cmd.arg("app-server");
+                // The manager owns the idle window. Once it expires, require
+                // an actual thread/closed before a new lease can resume it.
+                cmd.args(["app-server", "-c", "thread_unload_delay_secs=0"]);
             }
             Protocol::Acp => {}
             Protocol::ClaudeCode => {
@@ -159,10 +163,17 @@ impl Worker {
             .await
     }
 
-    pub async fn open(&self, cwd: &Path, existing: Option<&str>) -> Result<Route> {
+    pub async fn open(
+        &self,
+        cwd: &Path,
+        existing: Option<&str>,
+    ) -> Result<(Route, Option<SessionModels>)> {
         let id = match self.protocol() {
             Protocol::Codex => {
-                let mut params = json!({"cwd":cwd,"sandbox":self.config.sandbox,"approvalPolicy":self.config.approval_policy});
+                let mut params = json!({
+                    "cwd": cwd, "sandbox": self.config.sandbox,
+                    "approvalPolicy": self.config.approval_policy
+                });
                 if let Some(model) = &self.config.model {
                     params["model"] = json!(model)
                 }
@@ -209,22 +220,14 @@ impl Worker {
                 if existing.is_some_and(|prev| prev != id) {
                     return Err(Error::ResumeFailed("different ACP session ID".into()));
                 }
-                // Claim the route before changing the model. A duplicate ID
-                // must never mutate a different chat on the same ACP worker.
-                let route = self.wire.route(&id)?;
-                if let Some(model) = &self.config.model
-                    && let Err(error) = acp::select(self, &id, &state, model).await
-                {
-                    let _ = self.unload(&route).await;
-                    return Err(error);
-                }
-                return Ok(route);
+                let models = SessionModels::read(&state)?;
+                return Ok((self.wire.route(&id)?, models));
             }
         };
         if existing.is_some_and(|prev| prev != id) {
             return Err(Error::ResumeFailed("different native session ID".into()));
         }
-        self.wire.route(&id)
+        Ok((self.wire.route(&id)?, None))
     }
 
     pub async fn unload(&self, route: &Route) -> Result<()> {
@@ -241,7 +244,7 @@ impl Worker {
                         .await?;
                     match reply["status"].as_str() {
                         Some("unsubscribed") => {
-                            while self.config.wait_for_thread_closed && !route.closed() {
+                            while !route.closed() {
                                 if inbox.recv().await?.value["method"] == "thread/closed" {
                                     break;
                                 }

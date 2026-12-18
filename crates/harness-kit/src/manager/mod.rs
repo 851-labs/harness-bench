@@ -63,6 +63,7 @@ struct Native {
     durable: bool,
     submitted: bool,
     ephemeral: bool,
+    selected_model: Option<String>,
 }
 
 impl Native {
@@ -275,6 +276,16 @@ impl Session {
         entry.reference(&self.client.0.config, self.cwd())
     }
 
+    /// Current ACP model and choices while the session is loaded and idle.
+    pub fn models(&self) -> Option<crate::SessionModels> {
+        let mut registry = self.client.0.lock();
+        let entry = registry.entry(&self.key).ok()?;
+        match &entry.resource {
+            Resource::Ready(binding) if !entry.closing && binding.alive() => binding.models.clone(),
+            _ => None,
+        }
+    }
+
     /// Subscribe to future events of an active turn. Its result includes the
     /// entire reply even if this subscriber joined after the first delta.
     pub fn active_turn(&self) -> Option<Turn> {
@@ -293,7 +304,7 @@ impl Session {
         if prompt.text.len() >= self.client.0.config.limits.frame_bytes {
             return Err(Error::Limit("prompt"));
         }
-        self.begin(Some(prompt))
+        self.begin(operation::Job::Prompt(prompt))
     }
 }
 
