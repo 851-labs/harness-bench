@@ -10,6 +10,8 @@ OpenCode, Gemini CLI and Antigravity all use the same TypeScript adapter. A loca
 
 ## Follow-up latency
 
+Here, Rust refers to the benchmark’s native ACP client. The [Rust and TypeScript SDK comparison](sdk-benchmark.md) measures both public session managers.
+
 Each timing column reports milliseconds to the first text of a reply. The final column shows CLI memory still in use with the session manager after all four chats finished their third turn.
 
 | Agent | Worker lifetime | Rust (ms) | Adapter (ms) | Manual (ms) | Manager (ms) | Retained (MiB) |

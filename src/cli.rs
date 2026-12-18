@@ -210,7 +210,7 @@ fn list<T: PartialEq>(s: &str, mut parse: impl FnMut(&str) -> Result<T>) -> Resu
     Ok(values)
 }
 
-fn parse_run(args: &[OsString]) -> Result<Action> {
+pub(super) fn parse_run(args: &[OsString]) -> Result<Action> {
     let (mut sessions, mut workspaces, mut turns, mut repeats, mut timeout_secs) =
         (None, None, 3, None, 30);
     let (mut suite, mut histories, mut gaps) = (Suite::Lifecycle, None, None);

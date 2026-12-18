@@ -4,6 +4,8 @@ Use the Rust `harness-bench` CLI to compare the [TypeScript session manager](ses
 
 [Published results](https://harness-kit.lil.tech/) · [Methodology](methodology.md) · [Manager comparison](manager-benchmark.md) · [ACP comparison](acp-benchmark.md)
 
+For a comparison of the two public session managers, see [Rust and TypeScript SDK measurements](sdk-benchmark.md). The CLI’s default `rust` driver uses separate benchmark clients. `bun run bench:sdk` measures the Rust SDK directly.
+
 ## Quick start
 
 The default Rust driver needs Rust 1.88+, Cargo and the selected native executable. The driver runs independently of Node and Bun. The selected CLI can still require a runtime, as Gemini CLI does. The published baseline used Apple Silicon macOS with Codex 0.178.0, Claude Code 2.1.348 and OpenCode 2.5.1.

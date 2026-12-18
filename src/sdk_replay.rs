@@ -14,7 +14,7 @@ use crate::{
     harness::Harness,
 };
 
-fn agent(env: &TrialEnv, harness: Harness) -> Agent {
+pub(super) fn agent(env: &TrialEnv, harness: Harness) -> Agent {
     let binary = Path::new(harness.binary());
     let cmd = env.command(binary);
     let mut agent = match harness {

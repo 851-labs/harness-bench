@@ -44,6 +44,7 @@
     "test:acp": "bun run build && cargo test --locked --test adapters --test lifecycle _acp -- --ignored --test-threads=1",
     "bench:acp": "bun run build && cargo build --locked --release && bun scripts/compare.mjs --acp",
     "bench:adapters": "bun run build && cargo build --locked --release && bun scripts/compare.mjs",
+    "bench:sdk": "bun run build && bun scripts/compare-sdk.mjs",
     "bench:manager": "bun run build && cargo build --locked --release && bun scripts/compare-manager.mjs",
     "pack": "cd packages/harness-kit && bun pm pack",
     "site:dev": "bun run --cwd site dev",

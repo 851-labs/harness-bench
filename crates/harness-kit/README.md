@@ -149,6 +149,10 @@ let client = Client::new(agent)?;
 - For another ACP v1 command, use `Agent::acp("binary").arg("acp")`. Set `auth_method` only when required by the configured agent. The adapter negotiates model selection, close and resume capabilities. A CLI without load or resume yields no durable reference. A CLI without a close method may retain resources until its process exits.
 - `Status::Completed` means the agent reported completion. Check tool results as well. Some agents, including Antigravity, can report an executor error as ordinary text. Antigravity can also discover configured tools after it has opened a session.
 
+## Measure session latency
+
+[Compare the Rust and TypeScript session managers](https://github.com/851-labs/lil-harness-kit/blob/main/docs/sdk-benchmark.md) on all five CLIs. The paired benchmark measures time to first text on fresh and warm workers, then throughput across four simultaneous chats.
+
 ## Try it locally
 
 From the repository root, the example streams one live turn and accepts Ctrl-C. It uses the CLI's configured account and can incur charges.

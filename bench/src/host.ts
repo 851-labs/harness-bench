@@ -9,7 +9,13 @@ import type { Chat, Strategy, application } from "./application.js"
 type Input = { id: string; text: string; interrupt: boolean }
 type Command = { seq: number } & (
   | { method: "ping" }
-  | { method: "configure"; strategy: Strategy; maxIdle: number; poolSize: number }
+  | {
+      method: "configure"
+      strategy: Strategy
+      maxIdle: number
+      poolSize: number
+      bufferEvents?: boolean
+    }
   | { method: "close" }
   | { method: "prompt"; pid: null; cwds: string[]; turns: Input[] }
   | { method: "launch"; cwd: string; existing: string | null }
@@ -86,6 +92,7 @@ if (codex) {
   assert.equal(args[0], "--model")
 }
 
+let bufferEvents = false
 let unexpectedPermission = false
 const onPermission = async () => {
   unexpectedPermission = true
@@ -147,6 +154,7 @@ async function prompt(
   index: number,
   worker?: Worker,
   cwd?: string,
+  emit = write,
 ) {
   const start = performance.now()
   const session: Chat | undefined = worker
@@ -161,13 +169,13 @@ async function prompt(
     if (event.type === "text.delta" && event.text) {
       firstMs ??= performance.now() - start
       text += event.text
-      write({ ...base, event: event.type, text: event.text })
+      emit({ ...base, event: event.type, text: event.text })
       if (input.interrupt && text === event.text) {
-        write({ ...base, event: "interrupt" })
+        emit({ ...base, event: "interrupt" })
         await turn.cancel()
       }
     } else if (event.type === "tool.started" || event.type === "tool.finished") {
-      write({ ...event, ...base, event: event.type, toolId: event.id })
+      emit({ ...event, ...base, event: event.type, toolId: event.id })
     }
   }
   const result = await turn.result
@@ -179,13 +187,14 @@ async function prompt(
   }
   if (app) await app.settle(input.id, session)
   const completeMs = performance.now() - start
-  write({ ...base, event: "result", status: result.status, firstMs, completeMs })
+  emit({ ...base, event: "result", status: result.status, firstMs, completeMs })
 }
 
 async function handle(cmd: Command): Promise<object> {
   if (cmd.method === "ping") return {}
   if (cmd.method === "configure") {
     assert(apps && driver && !app)
+    bufferEvents = cmd.bufferEvents ?? false
     app = apps.application(
       create,
       applicationAgent,
@@ -205,12 +214,19 @@ async function handle(cmd: Command): Promise<object> {
   if (cmd.method === "prompt" && cmd.pid === null) {
     assert(app && cmd.turns.length && cmd.turns.length === cmd.cwds.length)
     app.begin()
+    // The paired SDK benchmark times the application locally. Defer IPC until
+    // the clock stops. Ordinary CLI trials still forward each event live.
+    const pending: object[] = []
+    const emit = bufferEvents ? (frame: object) => pending.push(frame) : write
+    const start = performance.now()
     await Promise.all(
       cmd.turns.map((input, index) =>
-        prompt(cmd.seq, null, input, index, undefined, cmd.cwds[index]),
+        prompt(cmd.seq, null, input, index, undefined, cmd.cwds[index], emit),
       ),
     )
-    return app.snapshot(cmd.turns.map((turn) => turn.id))
+    const waveMs = performance.now() - start
+    for (const frame of pending) write(frame)
+    return { waveMs, ...app.snapshot(cmd.turns.map((turn) => turn.id)) }
   }
   if (cmd.method === "launch") return launch(cmd.cwd, cmd.existing)
   const worker = workers.get(cmd.pid)

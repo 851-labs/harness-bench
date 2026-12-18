@@ -110,6 +110,8 @@ pub struct Host {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Placement {
+    #[cfg(test)]
+    pub wave_ms: f64,
     pub observations: Vec<Observation>,
     pub servers: usize,
     pub retained: Vec<u32>,
@@ -227,10 +229,25 @@ impl Host {
     }
 
     pub async fn configure(&self, strategy: Strategy, plan: &Plan) -> Result<()> {
+        self.configure_application(strategy, plan, false).await
+    }
+
+    pub async fn configure_application(
+        &self,
+        strategy: Strategy,
+        plan: &Plan,
+        buffer_events: bool,
+    ) -> Result<()> {
         self.link
             .as_ref()
             .context("driver closed")?
-            .call(json!({"method":"configure","strategy":strategy,"maxIdle":plan.lru_size,"poolSize":plan.pool_size}))
+            .call(json!({
+                "method": "configure",
+                "strategy": strategy,
+                "maxIdle": plan.lru_size,
+                "poolSize": plan.pool_size,
+                "bufferEvents": buffer_events,
+            }))
             .await?;
         Ok(())
     }

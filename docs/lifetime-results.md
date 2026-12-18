@@ -4,6 +4,8 @@
 
 This run tests the built-in session manager and low-level adapters at commit `075112b`. It checks the common worker and eviction code also used by [managed providers](managed-providers.md). An app with its own provider also needs to measure its driver, persistence and event delivery.
 
+The Rust columns below measure the benchmark’s native clients. See the [paired SDK benchmark](sdk-benchmark.md) for results from the public Rust `SessionManager` and TypeScript `createSessionManager`.
+
 ## Manager vs manual session handling
 
 Each row contains 12 pairs of trials. The paired change is the median of the differences within each pair, in milliseconds. MAD is the median absolute deviation of those differences. The timer includes any CLI startup or resume needed for the turn. Starting the Node host happens before timing. A loopback replay server supplies the replies. The parallel case includes a 50 ms delay before each reply. See the [workload definitions](manager-benchmark.md#what-the-comparison-measures).
